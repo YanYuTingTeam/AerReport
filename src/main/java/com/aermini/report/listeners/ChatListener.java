@@ -145,6 +145,7 @@ public class ChatListener implements Listener {
             event.setQuitMessage(null);
         }
         plugin.getVolunteerManager().handleQuit(player);
+        plugin.getPlayerDataManager().cancelTargetLookup(uuid);
         plugin.getPlayerDataManager().clearPlayerJoinTime(player.getName());
         plugin.getReportManager().updatePlayerInfo(
                 uuid,

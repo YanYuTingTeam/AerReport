@@ -26,7 +26,13 @@ public class VolunteerNCommand implements CommandExecutor {
             sender.sendMessage(plugin.getConfigManager().getMessage("common.no-permission"));
             return true;
         }
-        guiManager.openPunishSelectGUI(player, 1);
+        if (args.length == 0) {
+            guiManager.openPunishSelectGUI(player, 1);
+        } else if (args.length == 1) {
+            guiManager.openPunishTarget(player, args[0]);
+        } else {
+            return false;
+        }
         return true;
     }
 }

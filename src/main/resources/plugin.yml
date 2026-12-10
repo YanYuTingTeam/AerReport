@@ -12,6 +12,7 @@ commands:
     aliases: [volunteer, reports, vr]
   vtn:
     permission: aerreport.staff.main
+    usage: /<command> [玩家名]
   aerreport:
     permission: aerreport.admin
     aliases: [ar, are, areport]

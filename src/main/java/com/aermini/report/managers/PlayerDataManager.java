@@ -1,6 +1,8 @@
 package com.aermini.report.managers;
 
 import com.aermini.report.AerReport;
+import com.aermini.report.database.DatabaseManager;
+import com.aermini.report.models.PlayerInfo;
 import com.aermini.report.utils.RedisKeys;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -12,6 +14,10 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -22,6 +28,7 @@ import java.util.function.Consumer;
 
 public class PlayerDataManager {
     private final AerReport plugin;
+    private final Map<UUID, Object> pendingMenuRequests = new ConcurrentHashMap<>();
     private Map<String, Long> playerJoinTimes = new ConcurrentHashMap<>();
     private Map<UUID, List<Consumer<String>>> serverCallbacks = new ConcurrentHashMap<>();
 
@@ -40,6 +47,74 @@ public class PlayerDataManager {
 
     public void clearPlayerJoinTime(String playerName) {
         playerJoinTimes.remove(playerName);
+    }
+
+    public void cancelTargetLookup(UUID viewerId) {
+        pendingMenuRequests.remove(viewerId);
+    }
+
+    public Object beginMenuRequest(UUID viewerId) {
+        Object request = new Object();
+        pendingMenuRequests.put(viewerId, request);
+        return request;
+    }
+
+    public boolean finishMenuRequest(UUID viewerId, Object request) {
+        return pendingMenuRequests.remove(viewerId, request);
+    }
+
+    public void resolveTarget(Player viewer, String name, Consumer<PlayerInfo> onFound) {
+        UUID viewerId = viewer.getUniqueId();
+        cancelTargetLookup(viewerId);
+        Player local = Bukkit.getPlayerExact(name);
+        if (local != null) {
+            PlayerInfo target = new PlayerInfo();
+            target.setUuid(local.getUniqueId().toString());
+            target.setName(local.getName());
+            onFound.accept(target);
+            return;
+        }
+
+        Object request = beginMenuRequest(viewerId);
+        plugin.getDatabaseManager().asyncRun(() -> {
+            PlayerInfo result = null;
+            String message = "common.target-not-found";
+            try {
+                result = findTargetByName(name);
+            } catch (SQLException e) {
+                plugin.getLogger().warning("查询举报目标失败 -> " + e.getMessage());
+                message = "common.unknown-error";
+            }
+            PlayerInfo target = result;
+            String error = message;
+            if (!plugin.isEnabled()) return;
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (!finishMenuRequest(viewerId, request) || !viewer.isOnline()) return;
+                if (target == null) viewer.sendMessage(plugin.getConfigManager().getMessage(error));
+                else onFound.accept(target);
+            });
+        });
+    }
+
+    private PlayerInfo findTargetByName(String name) throws SQLException {
+        DatabaseManager db = plugin.getDatabaseManager();
+        String sql = "SELECT uuid, name FROM " + db.getTablePrefix() + "players WHERE name = ?";
+        try (Connection conn = db.getConnection();
+             PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, name);
+            try (ResultSet rs = stmt.executeQuery()) {
+                PlayerInfo target = null;
+                while (rs.next()) {
+                    String storedName = rs.getString("name");
+                    if (!name.equalsIgnoreCase(storedName)) continue;
+                    if (target != null) return null;
+                    target = new PlayerInfo();
+                    target.setUuid(rs.getString("uuid"));
+                    target.setName(storedName);
+                }
+                return target;
+            }
+        }
     }
 
     private void setupChannel() {

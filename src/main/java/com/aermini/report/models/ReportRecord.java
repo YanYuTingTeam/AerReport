@@ -4,6 +4,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 
 public class ReportRecord {
     private int id;
@@ -42,6 +47,48 @@ public class ReportRecord {
     private volatile String mergedReasonNames;
     private volatile int mergedCount;
     private volatile String mergedReportIds;
+    private List<String> evidenceLines;
+
+    public void setReviewedReports(List<ReportRecord> members) {
+        Set<String> reporters = new LinkedHashSet<>();
+        Set<String> reasons = new LinkedHashSet<>();
+        List<String> ids = new ArrayList<>();
+        List<String> evidence = new ArrayList<>();
+        for (ReportRecord row : members) {
+            reporters.add(row.getReporterName());
+            reasons.add(row.getReasonName());
+            ids.add(String.valueOf(row.getId()));
+            if (row.chatMessages != null && !row.chatMessages.isEmpty()) {
+                if (members.size() > 1) evidence.add("#" + row.id + " " + row.reporterName);
+                appendChatLines(evidence, row.chatMessages);
+            }
+        }
+        mergedReporterNames = String.join(",", reporters);
+        mergedReasonNames = String.join(",", reasons);
+        mergedCount = members.size();
+        evidenceLines = Collections.unmodifiableList(evidence);
+        mergedReportIds = String.join(",", ids);
+    }
+
+    public List<String> getEvidenceLines() {
+        if (evidenceLines != null) return evidenceLines;
+        if (chatMessages == null || chatMessages.isEmpty()) return Collections.emptyList();
+        List<String> lines = new ArrayList<>();
+        appendChatLines(lines, chatMessages);
+        return lines;
+    }
+
+    private static void appendChatLines(List<String> lines, String text) {
+        for (String line : text.split("\\r?\\n")) {
+            int start = 0;
+            while (line.codePointCount(start, line.length()) > 32) {
+                int end = line.offsetByCodePoints(start, 32);
+                lines.add(line.substring(start, end));
+                start = end;
+            }
+            lines.add(line.substring(start));
+        }
+    }
 
     public ReportRecord() {}
     public static ReportRecord fromResultSet(ResultSet rs) throws SQLException {

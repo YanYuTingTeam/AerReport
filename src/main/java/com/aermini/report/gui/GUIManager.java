@@ -3,6 +3,7 @@ package com.aermini.report.gui;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
@@ -23,9 +24,10 @@ public class GUIManager {
     private final AerReport plugin;
     private final ConfigManager config;
     private final ReportManager reportManager;
-    private final java.util.concurrent.ConcurrentHashMap<java.util.UUID, String> selectedPlayers = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<java.util.UUID, PlayerInfo> selectedPlayers = new java.util.concurrent.ConcurrentHashMap<>();
     // 防重复点击, 异步查库期间同一玩家的后续点击直接丢弃
     private final java.util.Set<java.util.UUID> openingSet = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.ConcurrentHashMap<UUID, PlayerInfo> openingPunishTargets = new java.util.concurrent.ConcurrentHashMap<>();
     // 面板渲染时缓存当页记录, 点击时不用再查库
     private final java.util.concurrent.ConcurrentHashMap<java.util.UUID, java.util.Map<Integer, ReportRecord>> panelCache = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.ConcurrentHashMap<String, String> playerServerCache = new java.util.concurrent.ConcurrentHashMap<>();
@@ -38,15 +40,22 @@ public class GUIManager {
     }
     
     public void setSelectedPlayer(org.bukkit.entity.Player player, String playerName) {
-        selectedPlayers.put(player.getUniqueId(), playerName);
+        plugin.getPlayerDataManager().resolveTarget(player, playerName,
+                target -> selectedPlayers.put(player.getUniqueId(), target));
     }
     
     public String getSelectedPlayer(org.bukkit.entity.Player player) {
-        return selectedPlayers.get(player.getUniqueId());
+        PlayerInfo target = selectedPlayers.get(player.getUniqueId());
+        return target == null ? null : target.getName();
+    }
+
+    public PlayerInfo takeReportTarget(Player player) {
+        return selectedPlayers.remove(player.getUniqueId());
     }
     
     public void removeSelectedPlayer(java.util.UUID uuid) {
         selectedPlayers.remove(uuid);
+        openingPunishTargets.remove(uuid);
     }
 
     public boolean startOpening(java.util.UUID uuid) {
@@ -95,19 +104,19 @@ public class GUIManager {
         return "离线";
     }
 
-    private void openInvSync(Player player, Inventory inv) {
-        Bukkit.getScheduler().runTask(plugin, () -> {
-            if (player.isOnline()) player.openInventory(inv);
-        });
-    }
-    
     private int getSlot(MenuConfig menuConfig, String itemName) {
         List<Integer> slots = menuConfig.getSlots(itemName);
         if (slots == null || slots.isEmpty()) return -1;
         return slots.get(0);
     }
 
+    private int pageCount(int itemCount, int pageSize) {
+        return itemCount <= 0 || pageSize <= 0 ? 1 : 1 + (itemCount - 1) / pageSize;
+    }
+
     public void openReportsGUI(Player player, int page) {
+        plugin.getPlayerDataManager().cancelTargetLookup(player.getUniqueId());
+        openingPunishTargets.remove(player.getUniqueId());
         MenuConfig menuConfig = config.getMenuConfig("reports");
         if (menuConfig == null) return;
         String title = menuConfig.getTitle();
@@ -115,8 +124,8 @@ public class GUIManager {
         List<Player> onlinePlayers = new ArrayList<>(Bukkit.getOnlinePlayers());
         List<Integer> slots = menuConfig.getSlots("player");
         int pageSize = slots.size();
-        int totalPages = (int) Math.ceil((double) onlinePlayers.size() / pageSize);
-        if (totalPages == 0) totalPages = 1;
+        int totalPages = pageCount(onlinePlayers.size(), pageSize);
+        page = Math.max(1, Math.min(page, totalPages));
         int startIndex = (page - 1) * pageSize;
         String nameTemplate = menuConfig.getName("player");
         List<String> playerLore = menuConfig.getLore("player");
@@ -128,13 +137,13 @@ public class GUIManager {
             inv.setItem(slots.get(i), item);
         }
         int prevSlot = getSlot(menuConfig, "prev");
-        if (prevSlot >= 0) {
+        if (prevSlot >= 0 && page > 1) {
             ItemStack prevItem = GUIUtils.createItem(menuConfig.getItem("prev"), 1,
                     menuConfig.getData("prev"), menuConfig.getName("prev"), new ArrayList<>());
             inv.setItem(prevSlot, prevItem);
         }
         int nextSlot = getSlot(menuConfig, "next");
-        if (nextSlot >= 0) {
+        if (nextSlot >= 0 && page < totalPages) {
             ItemStack nextItem = GUIUtils.createItem(menuConfig.getItem("next"), 1,
                     menuConfig.getData("next"), menuConfig.getName("next"), new ArrayList<>());
             inv.setItem(nextSlot, nextItem);
@@ -145,14 +154,18 @@ public class GUIManager {
                     menuConfig.getData("close"), menuConfig.getName("close"), new ArrayList<>());
             inv.setItem(closeSlot, closeItem);
         }
-        reportManager.setPlayerPage(player.getUniqueId(), page);
-        player.openInventory(inv);
+        if (player.openInventory(inv) != null) reportManager.setPlayerPage(player.getUniqueId(), page);
     }
 
     public void openReportReasonGUI(Player player, String targetName) {
+        openingPunishTargets.remove(player.getUniqueId());
+        plugin.getPlayerDataManager().resolveTarget(player, targetName, target -> openReportReasonGUI(player, target));
+    }
+
+    private void openReportReasonGUI(Player player, PlayerInfo target) {
         MenuConfig menuConfig = config.getMenuConfig("report");
         if (menuConfig == null) return;
-        selectedPlayers.put(player.getUniqueId(), targetName);
+        String targetName = target.getName();
         String title = menuConfig.getTitle();
         Inventory inv = Bukkit.createInventory(null, menuConfig.getSlot(), title);
         ItemStack playerHead = GUIUtils.createHead(menuConfig.getItem("player"), targetName,
@@ -175,10 +188,56 @@ public class GUIManager {
                     Arrays.asList(GUIUtils.colorize("&9举报" + reason.getName())));
             inv.setItem(slots.get(i), item);
         }
-        player.openInventory(inv);
+        if (player.openInventory(inv) != null) selectedPlayers.put(player.getUniqueId(), target);
+    }
+
+    public void openPunishTarget(Player player, String name) {
+        UUID staffId = player.getUniqueId();
+        PlayerInfo pending = openingPunishTargets.get(staffId);
+        if (pending != null && pending.getName().equalsIgnoreCase(name)) return;
+        openingPunishTargets.remove(staffId);
+        plugin.getPlayerDataManager().resolveTarget(player, name, target -> {
+            if (!player.isOnline() || !player.hasPermission("aerreport.staff.main")) return;
+            UUID targetId = UUID.fromString(target.getUuid());
+            String targetName = target.getName();
+            ReportRecord snapshot = reportManager.captureReport(player, targetId, targetName);
+            Inventory previous = player.getOpenInventory().getTopInventory();
+            openingPunishTargets.put(staffId, target);
+            plugin.getDatabaseManager().asyncRun(() -> {
+                if (openingPunishTargets.get(staffId) != target) return;
+                ReportRecord record = null;
+                try {
+                    record = reportManager.getPendingReportByReported(targetId.toString());
+                    if (record == null) {
+                        snapshot.setReasonId("volunteer");
+                        snapshot.setReasonName("志愿者直接处罚");
+                        snapshot.setReportType("other");
+                        snapshot.setChatMessages(plugin.getChatManager().getRecentMessages(targetId));
+                        record = snapshot;
+                    } else {
+                        reportManager.fillMergedInfo(record);
+                    }
+                } finally {
+                    ReportRecord selected = record;
+                    Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (!openingPunishTargets.remove(staffId, target) || !player.isOnline()
+                                || !player.hasPermission("aerreport.staff.main")
+                                || player.getOpenInventory().getTopInventory() != previous) return;
+                        if (selected == null) {
+                            player.sendMessage(config.getMessage("gui.process-fail"));
+                            return;
+                        }
+                        selected.setReportedName(targetName);
+                        openAdminGUINow(player, selected);
+                    });
+                }
+            });
+        });
     }
 
     public void openPunishSelectGUI(Player player, int page) {
+        plugin.getPlayerDataManager().cancelTargetLookup(player.getUniqueId());
+        openingPunishTargets.remove(player.getUniqueId());
         MenuConfig menuConfig = config.getMenuConfig("reports");
         if (menuConfig == null) return;
         String title = "选择玩家处罚";
@@ -228,20 +287,24 @@ public class GUIManager {
     public void openPanelGUI(Player player, int page, String reportType) {
         MenuConfig menuConfig = config.getMenuConfig("panel");
         if (menuConfig == null) return;
-        if (reportType != null) reportManager.setStaffReportType(player.getUniqueId(), reportType);
-        final String type = reportType != null ? reportType : reportManager.getStaffReportType(player.getUniqueId());
+        UUID viewerId = player.getUniqueId();
+        Object request = plugin.getPlayerDataManager().beginMenuRequest(viewerId);
+        openingPunishTargets.remove(viewerId);
+        final String type = reportType != null ? reportType : reportManager.getStaffReportType(viewerId);
         plugin.getDatabaseManager().asyncRun(() -> {
         int pageSize = menuConfig.getSlots("report").size();
-        List<ReportRecord> reports = reportManager.getPendingReportsMerged(page, pageSize, type);
         int totalReports = reportManager.getPendingMergedCount(type);
-        int totalPages = (int) Math.ceil((double) totalReports / pageSize);
-        if (totalPages == 0) totalPages = 1;
+        int totalPages = pageCount(totalReports, pageSize);
+        int currentPage = Math.max(1, Math.min(page, totalPages));
+        List<ReportRecord> reports = reportManager.getPendingReportsMerged(currentPage, pageSize, type);
         java.util.Map<Integer, ReportRecord> pageCache = new java.util.HashMap<>();
         for (ReportRecord record : reports) {
             pageCache.put(record.getId(), record);
         }
         final boolean patrol = plugin.getVolunteerManager().syncPatrolFromDb(player);
         Bukkit.getScheduler().runTask(plugin, () -> {
+        if (!plugin.getPlayerDataManager().finishMenuRequest(viewerId, request)
+                || !player.isOnline() || !player.hasPermission("aerreport.staff.main")) return;
         String title = menuConfig.getTitle();
         Inventory inv = Bukkit.createInventory(null, menuConfig.getSlot(), title);
         int mainSlot = getSlot(menuConfig, "main");
@@ -271,15 +334,14 @@ public class GUIManager {
             ItemStack item = createReportItem(record, menuConfig, player);
             inv.setItem(slots.get(i), item);
         }
-        panelCache.put(player.getUniqueId(), pageCache);
         int prevSlot = getSlot(menuConfig, "prev");
-        if (prevSlot >= 0) {
+        if (prevSlot >= 0 && currentPage > 1) {
             ItemStack prevItem = GUIUtils.createItem(menuConfig.getItem("prev"), 1,
                     menuConfig.getData("prev"), menuConfig.getName("prev"), new ArrayList<>());
             inv.setItem(prevSlot, prevItem);
         }
         int nextSlot = getSlot(menuConfig, "next");
-        if (nextSlot >= 0) {
+        if (nextSlot >= 0 && currentPage < totalPages) {
             ItemStack nextItem = GUIUtils.createItem(menuConfig.getItem("next"), 1,
                     menuConfig.getData("next"), menuConfig.getName("next"), new ArrayList<>());
             inv.setItem(nextSlot, nextItem);
@@ -307,8 +369,11 @@ public class GUIManager {
                             ? menuConfig.getLore(volunItem) : new ArrayList<>());
             inv.setItem(volunSlot, volunStack);
         }
-        reportManager.setStaffPage(player.getUniqueId(), page);
-        openInvSync(player, inv);
+        if (player.openInventory(inv) != null) {
+            panelCache.put(viewerId, pageCache);
+            reportManager.setStaffReportType(viewerId, type);
+            reportManager.setStaffPage(viewerId, currentPage);
+        }
         });
         });
     }
@@ -330,13 +395,13 @@ public class GUIManager {
                       .replace("{reportTimestamp}", String.valueOf(record.getReportTime()))
                       .replace("{reportTimeFormat}", record.getFormattedTime())
                       .replace("{reportType}", record.getReportType())
-                      .replace("{reportChat}", record.getChatMessages() != null ? record.getChatMessages() : "");
+                      .replace("{reportChat}", evidencePreview(record));
             lore.set(i, line);
         }
         String name = menuConfig.getName("report").replace("{reportID}", String.valueOf(record.getId()));
         String itemMaterial = menuConfig.getSection().getString("report.item.normal", "DIAMOND");
         int itemData = menuConfig.getSection().getInt("report.data.normal", 0);
-        return GUIUtils.createItem(itemMaterial, 1, itemData, name, lore);
+        return GUIUtils.createItem(itemMaterial, 1, itemData, name, splitLore(lore));
     }
 
     public void openAdminGUI(Player player, ReportRecord record) {
@@ -358,8 +423,9 @@ public class GUIManager {
                         buildOnlineStatus(record.getReportedName(), reportedServer),
                         reporterServer != null ? reporterServer : "未知",
                         reportedServer != null ? reportedServer : "未知");
-                reportManager.setSelectedReport(player.getUniqueId(), record);
-                openInvSync(player, inv);
+                if (player.isOnline() && player.hasPermission("aerreport.staff.main") && player.openInventory(inv) != null) {
+                    reportManager.setSelectedReport(player.getUniqueId(), record);
+                }
             });
         });
     }
@@ -396,14 +462,16 @@ public class GUIManager {
 
     // 面板缓存命中时主线程直接开, 玩家信息异步查完再回填两个头颅
     public void openAdminGUINow(Player player, ReportRecord record) {
+        if (record.getId() > 0 && record.getMergedReportIds() == null) {
+            openAdminGUI(player, record);
+            return;
+        }
         MenuConfig menuConfig = config.getMenuConfig("admin");
         if (menuConfig == null) return;
         Inventory inv = buildAdminInv(menuConfig, record, "..", "查询中", "查询中", "查询中", "查询中");
+        if (player.openInventory(inv) == null) return;
         reportManager.setSelectedReport(player.getUniqueId(), record);
-        player.openInventory(inv);
         plugin.getDatabaseManager().asyncRun(() -> {
-            // 补充合并信息后回填 player 头颅(显示合并组举报人/理由/数量)
-            reportManager.fillMergedInfo(record);
             PlayerInfo reporterInfo = reportManager.getOrCreatePlayerInfo(
                     java.util.UUID.fromString(record.getReporterUuid()), record.getReporterName());
             PlayerInfo reportedInfo = reportManager.getOrCreatePlayerInfo(
@@ -423,14 +491,16 @@ public class GUIManager {
                 ItemStack playerHead = buildAdminPlayerHead(menuConfig, record);
                 String title = menuConfig.getTitle().replace("{reported}", record.getReportedName());
                 if (!player.isOnline()) return;
+                ReportRecord selected = reportManager.getSelectedReport(player.getUniqueId());
+                if (selected != record) return;
                 if (!player.getOpenInventory().getTitle().equals(title)) return; // 已切界面就不回填
                 Inventory top = player.getOpenInventory().getTopInventory();
                 int playerSlot = getSlot(menuConfig, "player");
-                if (playerSlot >= 0) top.setItem(playerSlot, playerHead);
+                if (playerSlot >= 0) refreshEvidenceSlot(top, playerSlot, playerHead, record);
                 int reporterSlot = getSlot(menuConfig, "report_player");
-                if (reporterSlot >= 0) top.setItem(reporterSlot, reporterHead);
+                if (reporterSlot >= 0) refreshEvidenceSlot(top, reporterSlot, reporterHead, record);
                 int reportedSlot = getSlot(menuConfig, "reported_player");
-                if (reportedSlot >= 0) top.setItem(reportedSlot, reportedHead);
+                if (reportedSlot >= 0) refreshEvidenceSlot(top, reportedSlot, reportedHead, record);
             });
         });
     }
@@ -453,12 +523,12 @@ public class GUIManager {
                       .replace("{reportTimestamp}", String.valueOf(record.getReportTime()))
                       .replace("{reportTimeFormat}", record.getFormattedTime())
                       .replace("{reportType}", record.getReportType())
-                      .replace("{reportChat}", record.getChatMessages() != null ? record.getChatMessages() : "");
+                      .replace("{reportChat}", evidencePreview(record));
             playerLore.set(i, line);
         }
         return GUIUtils.createPlayerHead(record.getReportedName(),
-                menuConfig.getName("player").replace("{reportID}", String.valueOf(record.getId())),
-                playerLore);
+                menuConfig.getName("player").replace("{reportID}", record.getId() > 0 ? String.valueOf(record.getId()) : "待确认"),
+                splitLore(playerLore));
     }
 
     private ItemStack buildReporterHead(MenuConfig menuConfig, ReportRecord record, String rCount, String rOnline, String rCurrentServer) {
@@ -479,9 +549,10 @@ public class GUIManager {
 
     private ItemStack buildReportedHead(MenuConfig menuConfig, ReportRecord record, String dOnline, String currentServer) {
         List<String> reportedLore = new ArrayList<>(menuConfig.getLore("reported_player"));
+        String reportedServer = record.getReportedWorld() == null ? "位置未知" : record.getServer();
         for (int i = 0; i < reportedLore.size(); i++) {
             String line = reportedLore.get(i);
-            line = line.replace("{server}", record.getServer())
+            line = line.replace("{server}", reportedServer)
                       .replace("{current_server}", currentServer)
                       .replace("{reported}", record.getReportedName())
                       .replace("{reportCount}", String.valueOf(record.getReportCount()))
@@ -514,12 +585,12 @@ public class GUIManager {
                       .replace("{reportTimestamp}", String.valueOf(record.getReportTime()))
                       .replace("{reportTimeFormat}", record.getFormattedTime())
                       .replace("{reportType}", record.getReportType())
-                      .replace("{reportChat}", record.getChatMessages() != null ? record.getChatMessages() : "");
+                      .replace("{reportChat}", evidencePreview(record));
             playerLore.set(i, line);
         }
         ItemStack playerHead = GUIUtils.createPlayerHead(record.getReportedName(),
-                menuConfig.getName("player").replace("{reportID}", String.valueOf(record.getId())),
-                playerLore);
+                menuConfig.getName("player").replace("{reportID}", record.getId() > 0 ? String.valueOf(record.getId()) : "待确认"),
+                splitLore(playerLore));
         int playerSlot = getSlot(menuConfig, "player");
         if (playerSlot >= 0) inv.setItem(playerSlot, playerHead);
 
@@ -542,7 +613,7 @@ public class GUIManager {
             inv.setItem(exitSlot, exitItem);
         }
         int cancelSlot = getSlot(menuConfig, "cancel");
-        if (cancelSlot >= 0) {
+        if (cancelSlot >= 0 && record.getId() > 0) {
             ItemStack cancelItem = GUIUtils.createItem(menuConfig.getItem("cancel"), 1,
                     menuConfig.getData("cancel"), menuConfig.getName("cancel"), new ArrayList<>());
             inv.setItem(cancelSlot, cancelItem);
@@ -580,7 +651,84 @@ public class GUIManager {
                     Arrays.asList(GUIUtils.colorize("&9选择处罚" + reason.getName())));
             inv.setItem(slots.get(i), item);
         }
+        if ("chat".equals(record.getReportType()) && !record.getEvidenceLines().isEmpty()) {
+            int slot = inv.firstEmpty();
+            ItemStack control;
+            if (slot >= 0) {
+                control = GUIUtils.createItem("BOOK", 1, 0, "§e举报聊天证据", new ArrayList<>());
+            } else {
+                slot = getSlot(menuConfig, "cancel");
+                if (slot < 0) slot = inv.getSize() - 1;
+                control = inv.getItem(slot);
+            }
+            if (control != null) inv.setItem(slot, evidencePage(control, record, 0));
+        }
         return inv;
+    }
+
+    private static final int EVIDENCE_PAGE_SIZE = 5;
+    private static final String EVIDENCE_HEADING = "§8── 举报聊天证据 ──";
+    private static final String PAGE_PREFIX = "§8证据页 ";
+
+    private String evidencePreview(ReportRecord record) {
+        List<String> lines = record.getEvidenceLines();
+        String preview = String.join("\n", lines.subList(0, Math.min(lines.size(), EVIDENCE_PAGE_SIZE)));
+        return lines.size() <= EVIDENCE_PAGE_SIZE ? preview : preview + "\n§7打开详情查看全部证据";
+    }
+
+    private List<String> splitLore(List<String> lore) {
+        List<String> lines = new ArrayList<>();
+        for (String line : lore) lines.addAll(Arrays.asList(line.split("\\n", -1)));
+        return lines;
+    }
+
+    private ItemStack evidencePage(ItemStack control, ReportRecord record, int page) {
+        org.bukkit.inventory.meta.ItemMeta meta = control.getItemMeta();
+        List<String> lore = meta.hasLore() ? new ArrayList<>(meta.getLore()) : new ArrayList<>();
+        int heading = lore.indexOf(EVIDENCE_HEADING);
+        if (heading >= 0) lore.subList(heading, lore.size()).clear();
+        List<String> lines = record.getEvidenceLines();
+        int start = page * EVIDENCE_PAGE_SIZE;
+        lore.add(EVIDENCE_HEADING);
+        lore.addAll(lines.subList(start, Math.min(start + EVIDENCE_PAGE_SIZE, lines.size())));
+        int pages = (lines.size() + EVIDENCE_PAGE_SIZE - 1) / EVIDENCE_PAGE_SIZE;
+        if (pages > 1) lore.add("§7Shift+左键下一页，Shift+右键上一页");
+        lore.add(PAGE_PREFIX + (page + 1) + "/" + pages);
+        meta.setLore(lore);
+        control.setItemMeta(meta);
+        return control;
+    }
+
+    private void refreshEvidenceSlot(Inventory inventory, int slot, ItemStack updated, ReportRecord record) {
+        int page = displayedEvidencePage(inventory.getItem(slot));
+        inventory.setItem(slot, page >= 0 ? evidencePage(updated, record, page) : updated);
+    }
+
+    private int displayedEvidencePage(ItemStack item) {
+        if (item == null || !item.hasItemMeta()) return -1;
+        List<String> lore = item.getItemMeta().getLore();
+        if (lore == null || lore.isEmpty() || !lore.contains(EVIDENCE_HEADING)) return -1;
+        String marker = lore.get(lore.size() - 1);
+        int slash = marker.indexOf('/');
+        if (!marker.startsWith(PAGE_PREFIX) || slash < PAGE_PREFIX.length()) return -1;
+        try {
+            return Integer.parseInt(marker.substring(PAGE_PREFIX.length(), slash)) - 1;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    public boolean turnEvidencePage(Player player, int slot, ItemStack item, boolean forward, ReportRecord record) {
+        Inventory inventory = player.getOpenInventory().getTopInventory();
+        if (slot < 0 || slot >= inventory.getSize()) return false;
+        int page = displayedEvidencePage(item);
+        if (page < 0) return false;
+        int pages = (record.getEvidenceLines().size() + EVIDENCE_PAGE_SIZE - 1) / EVIDENCE_PAGE_SIZE;
+        if (pages > 1) {
+            int next = Math.floorMod(page + (forward ? 1 : -1), pages);
+            inventory.setItem(slot, evidencePage(item, record, next));
+        }
+        return true;
     }
 
     public void openAdminConfirmGUI(Player player, ReportRecord record, String reasonId, String reasonName) {
@@ -593,7 +741,6 @@ public class GUIManager {
         String title = menuConfig.getTitle()
                 .replace("{reported}", record.getReportedName())
                 .replace("{reason}", reasonName);
-        plugin.getDatabaseManager().asyncRun(() -> {
         Inventory inv = Bukkit.createInventory(null, menuConfig.getSlot(), title);
         ItemStack playerHead = GUIUtils.createPlayerHead(record.getReportedName(),
                 menuConfig.getName("player").replace("{reported}", record.getReportedName()),
@@ -621,8 +768,7 @@ public class GUIManager {
                     menuConfig.getData("warning"), menuConfig.getName("warning"), menuConfig.getLore("warning"));
             inv.setItem(warningSlot, warningItem);
         }
-        openInvSync(player, inv);
-        });
+        player.openInventory(inv);
     }
 
     public void openFullResetConfirmGUI(Player player) {

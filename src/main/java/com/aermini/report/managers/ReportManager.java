@@ -7,7 +7,9 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -104,35 +106,92 @@ public class ReportManager {
         return currentCount < maxRepeat;
     }
 
-    public int createReport(Player reporter, String reportedUuid, String reportedName, 
-                           String reasonId, String reasonName, String reportType, 
-                           String chatMessages) {
-        String server = plugin.getServerName();
-        String reporterUuid = reporter.getUniqueId().toString();
-        String reporterName = reporter.getName();
+    public int createReport(Player reporter, String reportedUuid, String reportedName,
+                            String reasonId, String reasonName, String reportType, String chatMessages) {
+        UUID targetId = UUID.fromString(reportedUuid);
+        ReportRecord record;
+        if (Bukkit.isPrimaryThread()) {
+            record = captureReport(reporter, targetId, reportedName);
+        } else {
+            try {
+                record = Bukkit.getScheduler().callSyncMethod(plugin,
+                        () -> captureReport(reporter, targetId, reportedName)).get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return -1;
+            } catch (ExecutionException e) {
+                plugin.getLogger().severe("采集举报位置失败 -> " + e.getCause());
+                return -1;
+            }
+        }
+        return createReport(record, reasonId, reasonName, reportType, chatMessages);
+    }
+
+    public ReportRecord captureReport(Player reporter, UUID reportedId, String reportedName) {
+        ReportRecord record = new ReportRecord();
+        record.setServer(plugin.getServerName());
+        record.setReporterUuid(reporter.getUniqueId().toString());
+        record.setReporterName(reporter.getName());
+        record.setReportedUuid(reportedId.toString());
+        record.setReportedName(reportedName);
+        record.setReportTime(System.currentTimeMillis());
         Location loc = reporter.getLocation();
-        long reportTime = System.currentTimeMillis();
-        
-        double reportedX = 0, reportedY = 0, reportedZ = 0;
-        String reportedWorld = null;
-        Player reportedPlayer = plugin.getServer().getPlayer(reportedName);
+        record.setServerX(loc.getX());
+        record.setServerY(loc.getY());
+        record.setServerZ(loc.getZ());
+        record.setServerWorld(loc.getWorld().getName());
+        Player reportedPlayer = plugin.getServer().getPlayer(reportedId);
         if (reportedPlayer != null && reportedPlayer.isOnline()) {
             Location reportedLoc = reportedPlayer.getLocation();
-            reportedX = reportedLoc.getX();
-            reportedY = reportedLoc.getY();
-            reportedZ = reportedLoc.getZ();
-            reportedWorld = reportedLoc.getWorld().getName();
+            record.setReportedX(reportedLoc.getX());
+            record.setReportedY(reportedLoc.getY());
+            record.setReportedZ(reportedLoc.getZ());
+            record.setReportedWorld(reportedLoc.getWorld().getName());
         }
-        
+        return record;
+    }
+
+    public int createReport(ReportRecord record, String reasonId, String reasonName, String reportType,
+                            String chatMessages) {
+        return insertReport(record, reasonId, reasonName, reportType, chatMessages, false);
+    }
+
+    public void claimDirectPunishment(ReportRecord draft, IntConsumer callback) {
+        db.asyncRun(() -> {
+            int id = insertReport(draft, draft.getReasonId(), draft.getReasonName(),
+                    draft.getReportType(), draft.getChatMessages(), true);
+            if (plugin.isEnabled()) Bukkit.getScheduler().runTask(plugin, () -> callback.accept(id));
+        });
+    }
+
+    public void discardDirectPunishment(int id, String staffUuid) {
+        db.asyncRun(() -> {
+            try {
+                db.update("DELETE FROM " + db.getTablePrefix() + "reports WHERE id = ? AND processed_by = ? " +
+                        "AND reason_id = 'volunteer' AND report_type = 'other' AND processed_reason_id IS NULL", id, staffUuid);
+            } catch (SQLException e) {
+                plugin.getLogger().warning("撤销未执行的直接处罚失败 -> " + e.getMessage());
+            }
+        });
+    }
+
+    private int insertReport(ReportRecord record, String reasonId, String reasonName, String reportType,
+                             String chatMessages, boolean directPunishment) {
         String sql = "INSERT INTO " + db.getTablePrefix() + "reports " +
                 "(server, reporter, reporter_name, reported, reported_name, reason_id, reason_name, " +
                 "report_type, report_time, server_x, server_y, server_z, server_world, " +
-                "reported_x, reported_y, reported_z, reported_world, chat_messages, status) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')";
+                "reported_x, reported_y, reported_z, reported_world, chat_messages, status, " +
+                "processed_by, processed_by_name, processed_time) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try {
-            return db.insertAndGetId(sql, server, reporterUuid, reporterName, reportedUuid, reportedName,
-                    reasonId, reasonName, reportType, reportTime, loc.getX(), loc.getY(), loc.getZ(),
-                    loc.getWorld().getName(), reportedX, reportedY, reportedZ, reportedWorld, chatMessages);
+            return db.insertAndGetId(sql, record.getServer(), record.getReporterUuid(), record.getReporterName(),
+                    record.getReportedUuid(), record.getReportedName(), reasonId, reasonName, reportType,
+                    record.getReportTime(), record.getServerX(), record.getServerY(), record.getServerZ(),
+                    record.getServerWorld(), record.getReportedX(), record.getReportedY(), record.getReportedZ(),
+                    record.getReportedWorld(), chatMessages, directPunishment ? "processed" : "pending",
+                    directPunishment ? record.getReporterUuid() : null,
+                    directPunishment ? record.getReporterName() : null,
+                    directPunishment ? System.currentTimeMillis() : null);
         } catch (SQLException e) {
             plugin.getLogger().severe("创建举报失败 -> " + e.getMessage());
             e.printStackTrace();
@@ -183,31 +242,25 @@ public class ReportManager {
         List<ReportRecord> reports = new ArrayList<>();
         int offset = (page - 1) * pageSize;
         String t = db.getTablePrefix() + "reports";
-        String sql = "SELECT r.*, " +
-                "(SELECT GROUP_CONCAT(DISTINCT r2.reporter_name SEPARATOR ',') FROM " + t + " r2 " +
-                "   WHERE r2.reported = r.reported AND r2.report_type = r.report_type AND r2.status IN ('pending','processing')) AS merged_reporters, " +
-                "(SELECT GROUP_CONCAT(DISTINCT r2.reason_name SEPARATOR ',') FROM " + t + " r2 " +
-                "   WHERE r2.reported = r.reported AND r2.report_type = r.report_type AND r2.status IN ('pending','processing')) AS merged_reasons, " +
-                "(SELECT COUNT(*) FROM " + t + " r3 " +
-                "   WHERE r3.reported = r.reported AND r3.report_type = r.report_type AND r3.status IN ('pending','processing')) AS merged_count, " +
-                "(SELECT GROUP_CONCAT(r4.id SEPARATOR ',') FROM " + t + " r4 " +
-                "   WHERE r4.reported = r.reported AND r4.report_type = r.report_type AND r4.status IN ('pending','processing')) AS merged_ids " +
-                "FROM " + t + " r " +
-                "WHERE r.id IN (SELECT MIN(id) FROM " + t + " WHERE report_type = ? AND status IN ('pending','processing') GROUP BY reported, report_type) " +
-                "ORDER BY r.id ASC LIMIT ? OFFSET ?";
-        try (Connection conn = db.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
+        String sql = "SELECT r.* FROM (SELECT reported, MIN(id) AS first_id FROM " + t +
+                " WHERE report_type = ? AND status IN ('pending','processing') GROUP BY reported " +
+                "ORDER BY first_id LIMIT ? OFFSET ?) g JOIN " + t + " r ON r.reported = g.reported " +
+                "WHERE r.report_type = ? AND r.status IN ('pending','processing') ORDER BY g.first_id, r.id";
+        try (Connection conn = db.getConnection(); PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, reportType);
             stmt.setInt(2, pageSize);
             stmt.setInt(3, offset);
+            stmt.setString(4, reportType);
             try (ResultSet rs = stmt.executeQuery()) {
+                java.util.Map<String, List<ReportRecord>> groups = new java.util.LinkedHashMap<>();
                 while (rs.next()) {
-                    ReportRecord record = ReportRecord.fromResultSet(rs);
-                    record.setMergedReporterNames(rs.getString("merged_reporters"));
-                    record.setMergedReasonNames(rs.getString("merged_reasons"));
-                    record.setMergedCount(rs.getInt("merged_count"));
-                    record.setMergedReportIds(rs.getString("merged_ids"));
-                    reports.add(record);
+                    ReportRecord row = ReportRecord.fromResultSet(rs);
+                    groups.computeIfAbsent(row.getReportedUuid(), key -> new ArrayList<>()).add(row);
+                }
+                for (List<ReportRecord> group : groups.values()) {
+                    ReportRecord first = group.get(0);
+                    first.setReviewedReports(group);
+                    reports.add(first);
                 }
             }
         } catch (SQLException e) {
@@ -234,30 +287,21 @@ public class ReportManager {
 
     // 给单条 record 补充合并组字段, 用于 admin GUI 显示合并信息
     public void fillMergedInfo(ReportRecord record) {
-        if (record == null || record.getMergedReportIds() != null) return;
-        String t = db.getTablePrefix() + "reports";
-        String sql = "SELECT " +
-                "(SELECT GROUP_CONCAT(DISTINCT r2.reporter_name SEPARATOR ',') FROM " + t + " r2 WHERE r2.reported = ? AND r2.report_type = ? AND r2.status IN ('pending','processing')) AS m_reporters, " +
-                "(SELECT GROUP_CONCAT(DISTINCT r2.reason_name SEPARATOR ',') FROM " + t + " r2 WHERE r2.reported = ? AND r2.report_type = ? AND r2.status IN ('pending','processing')) AS m_reasons, " +
-                "(SELECT COUNT(*) FROM " + t + " r3 WHERE r3.reported = ? AND r3.report_type = ? AND r3.status IN ('pending','processing')) AS m_count, " +
-                "(SELECT GROUP_CONCAT(r4.id SEPARATOR ',') FROM " + t + " r4 WHERE r4.reported = ? AND r4.report_type = ? AND r4.status IN ('pending','processing')) AS m_ids";
-        try (Connection conn = db.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
+        if (record == null || record.getId() <= 0 || record.getMergedReportIds() != null) return;
+        String sql = "SELECT * FROM " + db.getTablePrefix() + "reports WHERE reported = ? AND report_type = ? " +
+                "AND status IN ('pending','processing') ORDER BY id";
+        try (Connection conn = db.getConnection(); PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, record.getReportedUuid());
             stmt.setString(2, record.getReportType());
-            stmt.setString(3, record.getReportedUuid());
-            stmt.setString(4, record.getReportType());
-            stmt.setString(5, record.getReportedUuid());
-            stmt.setString(6, record.getReportType());
-            stmt.setString(7, record.getReportedUuid());
-            stmt.setString(8, record.getReportType());
             try (ResultSet rs = stmt.executeQuery()) {
-                if (rs.next()) {
-                    record.setMergedReporterNames(rs.getString("m_reporters"));
-                    record.setMergedReasonNames(rs.getString("m_reasons"));
-                    record.setMergedCount(rs.getInt("m_count"));
-                    record.setMergedReportIds(rs.getString("m_ids"));
+                List<ReportRecord> rows = new ArrayList<>();
+                boolean includesRecord = false;
+                while (rs.next()) {
+                    ReportRecord member = ReportRecord.fromResultSet(rs);
+                    rows.add(member);
+                    if (member.getId() == record.getId()) includesRecord = true;
                 }
+                if (includesRecord) record.setReviewedReports(rows);
             }
         } catch (SQLException e) {
             plugin.getLogger().severe("填充合并信息失败 -> " + e.getMessage());
@@ -265,7 +309,8 @@ public class ReportManager {
     }
 
     public int getPendingReportCount() {
-        String sql = "SELECT COUNT(*) FROM " + db.getTablePrefix() + "reports WHERE status IN ('pending', 'processing')";
+        String sql = "SELECT COUNT(*) FROM " + db.getTablePrefix() + "reports WHERE status IN ('pending', 'processing') " +
+                "AND NOT (reason_id = 'volunteer' AND report_type = 'other')";
         try (Connection conn = db.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql);
              ResultSet rs = stmt.executeQuery()) {
@@ -380,6 +425,7 @@ public class ReportManager {
 
     public ReportRecord getPendingReportByReported(String reportedUuid) {
         String sql = withCountSql("WHERE r.reported = ? AND r.status IN ('pending', 'processing') " +
+                "AND NOT (r.reason_id = 'volunteer' AND r.report_type = 'other') " +
                 "ORDER BY r.report_time DESC LIMIT 1");
         try (Connection conn = db.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
@@ -408,13 +454,19 @@ public class ReportManager {
 
     public void claimForProcess(int reportId, String reportedUuid, String reportType, String staffUuid,
                                 String staffName, Consumer<Boolean> callback) {
-        claimGroup(reportId, reportedUuid, reportType, "processed", staffUuid, staffName, callback);
+        claimGroup(reportId, reportedUuid, reportType, null, "processed", staffUuid, staffName, callback);
+    }
+
+    public void claimForProcess(ReportRecord reviewed, String staffUuid, String staffName, Consumer<Boolean> callback) {
+        claimGroup(reviewed.getId(), reviewed.getReportedUuid(), reviewed.getReportType(), reviewed.getMergedReportIds(),
+                "processed", staffUuid, staffName, callback);
     }
 
     public void finishProcess(int reportId, String staffUuid, String staffName, String reasonId,
                               String reasonName, Consumer<Boolean> callback) {
         String sql = "UPDATE " + db.getTablePrefix() + "reports SET processed_reason_id = ?, " +
-                "processed_reason_name = ?, ban_id = ? WHERE id = ?";
+                "processed_reason_name = ?, ban_id = CASE WHEN id = ? THEN ? ELSE ban_id END " +
+                "WHERE id = ? OR linked_report_id = ?";
         db.asyncRun(() -> {
             boolean ok = false;
             try {
@@ -422,10 +474,8 @@ public class ReportManager {
                 long processTime = record != null && record.getProcessedTime() > 0
                         ? record.getProcessedTime() : System.currentTimeMillis();
                 String banId = record != null ? getLatestBanId(record.getReportedUuid(), processTime) : null; // 取封禁编号
-                db.update(sql, reasonId, reasonName, banId, reportId);
+                db.update(sql, reasonId, reasonName, reportId, banId, reportId, reportId);
                 if (record != null) {
-                    linkOtherReports(record.getReportedUuid(), record.getReportType(), reportId,
-                            staffUuid, staffName, processTime, reasonId, reasonName, banId);
                     logAction(reportId, staffUuid, staffName, "process", record.getReporterUuid(),
                             record.getReportedUuid(), reasonId, null);
                 }
@@ -438,16 +488,16 @@ public class ReportManager {
     }
 
     public void releaseProcessClaim(int reportId, String staffUuid) {
-        String sql = "UPDATE " + db.getTablePrefix() + "reports SET status = 'pending', " +
+        String sql = "UPDATE " + db.getTablePrefix() + "reports SET status = 'pending', linked_report_id = NULL, " +
                 "processed_by = NULL, processed_by_name = NULL, processed_time = NULL " +
-                "WHERE reported = ? AND (report_type = ? OR (reason_id = 'volunteer' AND report_type = 'other')) " +
+                "WHERE (id = ? OR linked_report_id = ?) " +
                 "AND processed_by = ? AND status = 'processed' " +
                 "AND processed_time = ? AND ban_id IS NULL";
         db.asyncRun(() -> {
             ReportRecord record = getReport(reportId);
             if (record == null) return;
             try {
-                db.update(sql, record.getReportedUuid(), record.getReportType(), staffUuid, record.getProcessedTime());
+                db.update(sql, reportId, reportId, staffUuid, record.getProcessedTime());
             } catch (SQLException e) {
                 plugin.getLogger().warning("回滚举报处理状态失败 -> " + e.getMessage());
             }
@@ -460,14 +510,16 @@ public class ReportManager {
         }
     }
 
-    private void claimGroup(int reportId, String reportedUuid, String reportType, String newStatus,
+    private void claimGroup(int reportId, String reportedUuid, String reportType, String reviewedIds, String newStatus,
                             String staffUuid, String staffName, Consumer<Boolean> callback) {
         long processTime = System.currentTimeMillis();
+        String[] ids = reviewedIds == null ? new String[]{String.valueOf(reportId)} : reviewedIds.split(",");
         String lockSql = "SELECT status FROM " + db.getTablePrefix() + "reports WHERE id = ? FOR UPDATE";
         String updateSql = "UPDATE " + db.getTablePrefix() + "reports SET status = ?, " +
-                "processed_by = ?, processed_by_name = ?, processed_time = ?, processing_by = NULL " +
-                "WHERE reported = ? AND (report_type = ? OR (? = 'processed' AND reason_id = 'volunteer' AND report_type = 'other')) " +
-                "AND status IN ('pending', 'processing')";
+                "processed_by = ?, processed_by_name = ?, processed_time = ?, processing_by = NULL, " +
+                "linked_report_id = CASE WHEN id = ? THEN NULL ELSE ? END " +
+                "WHERE reported = ? AND report_type = ? AND status IN ('pending', 'processing') " +
+                "AND id IN (" + String.join(",", java.util.Collections.nCopies(ids.length, "?")) + ")";
         db.asyncRun(() -> {
             boolean ok = false;
             try (Connection conn = db.getConnection()) {
@@ -494,12 +546,14 @@ public class ReportManager {
                         updateStmt.setString(2, staffUuid);
                         updateStmt.setString(3, staffName);
                         updateStmt.setLong(4, processTime);
-                        updateStmt.setString(5, reportedUuid);
-                        updateStmt.setString(6, reportType);
-                        updateStmt.setString(7, newStatus);
+                        updateStmt.setInt(5, reportId);
+                        updateStmt.setInt(6, reportId);
+                        updateStmt.setString(7, reportedUuid);
+                        updateStmt.setString(8, reportType);
+                        for (int i = 0; i < ids.length; i++) updateStmt.setInt(9 + i, Integer.parseInt(ids[i]));
                         rows = updateStmt.executeUpdate();
                     }
-                    if (rows >= 1) {
+                    if (rows == ids.length) {
                         conn.commit();
                         ok = true;
                     } else {
@@ -577,7 +631,12 @@ public class ReportManager {
 
     public void claimForFake(int reportId, String reportedUuid, String reportType, String staffUuid,
                              String staffName, Consumer<Boolean> callback) {
-        claimGroup(reportId, reportedUuid, reportType, "fake", staffUuid, staffName, callback);
+        claimGroup(reportId, reportedUuid, reportType, null, "fake", staffUuid, staffName, callback);
+    }
+
+    public void claimForFake(ReportRecord reviewed, String staffUuid, String staffName, Consumer<Boolean> callback) {
+        claimGroup(reviewed.getId(), reviewed.getReportedUuid(), reviewed.getReportType(), reviewed.getMergedReportIds(),
+                "fake", staffUuid, staffName, callback);
     }
 
     public void finishFake(int reportId, String staffUuid, String staffName, Consumer<Boolean> callback) {
@@ -586,11 +645,8 @@ public class ReportManager {
             try {
                 ReportRecord record = getReport(reportId);
                 if (record != null) {
-                    long processTime = record.getProcessedTime() > 0
-                            ? record.getProcessedTime() : System.currentTimeMillis();
                     logAction(reportId, staffUuid, staffName, "fake", record.getReporterUuid(),
                             record.getReportedUuid(), "虚假举报", null);
-                    linkGroupReports(record.getReportedUuid(), record.getReportType(), reportId, processTime);
                     ok = true;
                 }
             } catch (Exception e) {
@@ -624,30 +680,6 @@ public class ReportManager {
                 e.printStackTrace();
             }
         });
-    }
-
-    private void linkGroupReports(String reportedUuid, String reportType, int reportId, long processTime) {
-        String sql = "UPDATE " + db.getTablePrefix() + "reports SET linked_report_id = ? " +
-                "WHERE reported = ? AND report_type = ? AND id != ? AND processed_time = ?";
-        try {
-            db.update(sql, reportId, reportedUuid, reportType, reportId, processTime);
-        } catch (SQLException e) {
-            plugin.getLogger().severe("关联其他举报失败 -> " + e.getMessage());
-        }
-    }
-
-    // 组内状态与处理人已由 claim 批量写入, 这里只补 linked_report_id
-    private void linkOtherReports(String reportedUuid, String reportType, int reportId,
-                                  String staffUuid, String staffName, long processTime,
-                                  String reasonId, String reasonName, String banId) {
-        String sql = "UPDATE " + db.getTablePrefix() + "reports SET linked_report_id = ? " +
-                "WHERE reported = ? AND (report_type = ? OR (reason_id = 'volunteer' AND report_type = 'other')) " +
-                "AND id != ? AND status = 'processed' AND processed_by = ? AND processed_time = ?";
-        try {
-            db.update(sql, reportId, reportedUuid, reportType, reportId, staffUuid, processTime);
-        } catch (SQLException e) {
-            plugin.getLogger().severe("关联其他举报失败 -> " + e.getMessage());
-        }
     }
 
     public void asyncFullResetAllData(Player player) {
@@ -754,7 +786,9 @@ public class ReportManager {
         String sql = "UPDATE " + db.getTablePrefix() + "reports SET status = 'pending', " +
                 "processing_by = NULL, processing_time = NULL, processed_by = NULL, processed_by_name = NULL, " +
                 "processed_time = NULL, processed_reason_id = NULL, processed_reason_name = NULL, " +
-                "ban_id = NULL, linked_report_id = NULL WHERE ban_id IS NULL";
+                "ban_id = NULL, linked_report_id = NULL WHERE ban_id IS NULL AND " +
+                "(linked_report_id IS NULL OR linked_report_id NOT IN (SELECT id FROM " +
+                "(SELECT DISTINCT id FROM " + db.getTablePrefix() + "reports WHERE ban_id IS NOT NULL) banned))";
         try {
             return db.update(sql);
         } catch (SQLException e) {

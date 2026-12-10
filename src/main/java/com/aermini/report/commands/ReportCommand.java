@@ -3,7 +3,6 @@ package com.aermini.report.commands;
 import com.aermini.report.AerReport;
 import com.aermini.report.gui.GUIManager;
 import com.aermini.report.managers.ReportManager;
-import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -41,12 +40,6 @@ public class ReportCommand implements CommandExecutor {
             guiManager.openReportsGUI(player, 1);
             return;
         }
-        String targetName = args[0];
-        Player target = Bukkit.getPlayerExact(targetName);
-        if (target == null) {
-            player.sendMessage(plugin.getConfigManager().getMessage("player_offline"));
-            return;
-        }
-        guiManager.openReportReasonGUI(player, targetName);
+        guiManager.openReportReasonGUI(player, args[0]);
     }
 }

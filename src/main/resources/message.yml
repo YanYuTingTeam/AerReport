@@ -8,6 +8,7 @@ player_offline: "&4该玩家不在线!"
 max-repeat: "&4你已经举报过这个玩家了!"
 
 common:
+  target-not-found: "&7&l[举报系统]>>> &r&7&c无法按该名字唯一确定玩家，请核对完整玩家名"
   player-only: "&7&l[举报系统]>>> &r&7&c该命令只能由玩家执行"
   no-permission: "&7&l[举报系统]>>> &r&7&c你没有权限使用此命令"
   config-error: "&7&l[举报系统]>>> &r&7&c配置错误: {error}"
@@ -36,6 +37,7 @@ teleport:
 gui:
   processing-by-other: "&7&l[举报系统]>>> &r&7该举报正在被 &d&l{staff} &r&7处理中"
   process-fail: "&7&l[举报系统]>>> &r&7无法处理该举报, 请稍后再试"
+  punish-needs-local-player: "&7&l[举报系统]>>> &r&7此处罚需要被举报玩家在本服在线，请选择其他处罚。"
   parse-id-fail: "&7&l[举报系统]>>> &r&7无法解析举报编号"
   cancel-process: "&7&l[举报系统]>>> &r&7放弃处理该举报"
   fake-report-batch: "&7&l[举报系统]>>> &r&7将关于该被举报玩家的所有举报判定为虚假举报"

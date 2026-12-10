@@ -10,24 +10,22 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
 public class ChatManager {
     private final AerReport plugin;
     private final DatabaseManager db;
-    private final ConcurrentHashMap<UUID, List<String>> recentMessages;
     private final ExecutorService asyncDbPool;
     private static final int MAX_MESSAGES = 5;
 
     public ChatManager(AerReport plugin) {
         this.plugin = plugin;
         this.db = plugin.getDatabaseManager();
-        this.recentMessages = new ConcurrentHashMap<>();
-        this.asyncDbPool = Executors.newFixedThreadPool(2, r -> {
+        this.asyncDbPool = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "AerReport-ChatDB");
             t.setDaemon(true);
             return t;
@@ -35,13 +33,10 @@ public class ChatManager {
     }
 
     public void recordMessage(UUID uuid, String name, String message) {
-        List<String> messages = recentMessages.computeIfAbsent(uuid, k -> new CopyOnWriteArrayList<>());
-        messages.add(message);
-        if (messages.size() > MAX_MESSAGES) messages.remove(0);
+        long time = System.currentTimeMillis();
+        String server = plugin.getServerName();
         try {
             asyncDbPool.execute(() -> {
-                long time = System.currentTimeMillis();
-                String server = plugin.getServerName();
                 String sql = "INSERT INTO " + db.getTablePrefix() + "chat " +
                         "(uuid, name, server, message, time) VALUES (?, ?, ?, ?, ?)";
                 try {
@@ -50,21 +45,30 @@ public class ChatManager {
                     plugin.getLogger().severe("记录聊天失败 -> " + e.getMessage());
                 }
             });
-        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+        } catch (RejectedExecutionException ignored) {
         }
     }
 
     public String getRecentMessages(UUID uuid) {
-        List<String> messages = recentMessages.get(uuid);
-        if (messages == null || messages.isEmpty()) messages=getRecentMessagesFromDB(uuid);
-        if (messages.isEmpty()) return "";
-        return String.join("\n", messages);
+        try {
+            // Queue the read behind messages this server has received but has yet to persist.
+            return String.join("\n", asyncDbPool.submit(() -> getRecentMessagesFromDB(uuid)).get());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | RejectedExecutionException e) {
+            plugin.getLogger().warning("获取聊天失败 -> " + e.getMessage());
+        }
+        return "";
+    }
+
+    public String getRecentMessages(UUID uuid, boolean useLocalCache) {
+        return getRecentMessages(uuid);
     }
 
     private List<String> getRecentMessagesFromDB(UUID uuid) {
         List<String> messages = new ArrayList<>();
         String sql = "SELECT message FROM " + db.getTablePrefix() + "chat " +
-                "WHERE uuid = ? ORDER BY time DESC LIMIT ?";
+                "WHERE uuid = ? ORDER BY time DESC, id DESC LIMIT ?";
         try (Connection conn = db.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, uuid.toString());
