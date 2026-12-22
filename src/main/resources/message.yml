@@ -5,6 +5,7 @@ process: "&7&l[举报系统]>>> &r&7已将&f{reportID}&7号举报判定为&5{rea
 cooldown: "&c举报还在冷却中, 请减缓你的举报速度"
 processing: "&7&l[举报系统]>>> &r&7该举报正在被 &d&l{staff} &r&7处理中"
 player_offline: "&4该玩家不在线!"
+remote-punish-unsupported: "&c该处罚需要玩家在本服执行，请前往目标子服后再试。"
 max-repeat: "&4你已经举报过这个玩家了!"
 
 common:
@@ -23,6 +24,7 @@ volunteer:
 
 teleport:
   reported-no-position: "&7&l[举报系统]>>> &r&7被举报者没有举报时的位置记录, 请使用右键传送到当前位置"
+  reporter-no-position: "&7&l[举报系统]>>> &r&7举报者没有举报时的位置记录, 请使用右键传送到当前位置"
   to-reporter-time: "&7&l[举报系统]>>> &r&7正在传送到 &a&l{name} &r&7举报时的位置..."
   to-reported-time: "&7&l[举报系统]>>> &r&7正在传送到 &c&l{name} &r&7被举报时的位置..."
   to-player-current: "&7&l[举报系统]>>> &r&7已传送到 {type} &e&l{name} &r&7的位置"

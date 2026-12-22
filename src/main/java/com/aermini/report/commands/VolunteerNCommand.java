@@ -2,6 +2,7 @@ package com.aermini.report.commands;
 
 import com.aermini.report.AerReport;
 import com.aermini.report.gui.GUIManager;
+import com.aermini.report.managers.ReportTargetResolver;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
@@ -22,11 +23,15 @@ public class VolunteerNCommand implements CommandExecutor {
             return true;
         }
         Player player = (Player) sender;
-        if (!player.hasPermission("aerreport.staff.main")) {
+        if (!ReportTargetResolver.canPunish(player)) {
             sender.sendMessage(plugin.getConfigManager().getMessage("common.no-permission"));
             return true;
         }
-        guiManager.openPunishSelectGUI(player, 1);
+        if (args.length == 0) {
+            guiManager.openPunishSelectGUI(player, 1);
+        } else {
+            guiManager.openDirectPunishment(player, args[0]);
+        }
         return true;
     }
 }

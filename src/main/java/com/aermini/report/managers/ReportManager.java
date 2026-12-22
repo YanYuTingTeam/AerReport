@@ -18,6 +18,8 @@ import com.aermini.report.database.DatabaseManager;
 import com.aermini.report.managers.ConfigManager.ReasonConfig;
 import com.aermini.report.models.PlayerInfo;
 import com.aermini.report.models.ReportRecord;
+import com.aermini.report.models.ReportSubmission;
+import com.aermini.report.models.ReportTarget;
 import com.aermini.report.utils.RedisKeys;
 import redis.clients.jedis.params.SetParams;
 
@@ -41,7 +43,7 @@ public class ReportManager {
     }
 
     // 玩家进服时可能已标记巡查，但异步恢复巡查状态和 hidePlayer 还未完成。
-    private boolean isReportTargetVisible(Player viewer, Player target) {
+    boolean isReportTargetVisible(Player viewer, Player target) {
         return target != null && target.isOnline()
                 && !plugin.isPatrolling(target.getUniqueId())
                 && !target.hasMetadata(VolunteerManager.PATROL_METADATA)
@@ -125,35 +127,35 @@ public class ReportManager {
         return currentCount < maxRepeat;
     }
 
-    public int createReport(Player reporter, String reportedUuid, String reportedName, 
-                           String reasonId, String reasonName, String reportType, 
-                           String chatMessages) {
-        String server = plugin.getServerName();
-        String reporterUuid = reporter.getUniqueId().toString();
-        String reporterName = reporter.getName();
-        Location loc = reporter.getLocation();
-        long reportTime = System.currentTimeMillis();
-        
-        double reportedX = 0, reportedY = 0, reportedZ = 0;
-        String reportedWorld = null;
-        Player reportedPlayer = plugin.getServer().getPlayer(reportedName);
-        if (reportedPlayer != null && reportedPlayer.isOnline()) {
-            Location reportedLoc = reportedPlayer.getLocation();
-            reportedX = reportedLoc.getX();
-            reportedY = reportedLoc.getY();
-            reportedZ = reportedLoc.getZ();
-            reportedWorld = reportedLoc.getWorld().getName();
+    public ReportSubmission captureReport(Player reporter, ReportTarget target) {
+        // 两组坐标共用记录中的目标子服，跨服时不能把举报人所在服的位置写进去。
+        Location reporterLocation = null;
+        Location reportedLocation = null;
+        if (target.getServer().equals(plugin.getServerName())) {
+            reporterLocation = reporter.getLocation();
+            Player reported = Bukkit.getPlayer(target.getUuid());
+            if (reported != null && reported.isOnline()) reportedLocation = reported.getLocation();
         }
-        
+        return new ReportSubmission(reporter.getUniqueId(), reporter.getName(), target,
+                reporterLocation, reportedLocation);
+    }
+
+    public int createReport(ReportSubmission submission, String reasonId, String reasonName,
+                            String reportType, String chatMessages) {
+        ReportTarget target = submission.getTarget();
+        ReportSubmission.Position reporter = submission.getReporterPosition();
+        ReportSubmission.Position reported = submission.getReportedPosition();
         String sql = "INSERT INTO " + db.getTablePrefix() + "reports " +
                 "(server, reporter, reporter_name, reported, reported_name, reason_id, reason_name, " +
                 "report_type, report_time, server_x, server_y, server_z, server_world, " +
                 "reported_x, reported_y, reported_z, reported_world, chat_messages, status) " +
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')";
         try {
-            return db.insertAndGetId(sql, server, reporterUuid, reporterName, reportedUuid, reportedName,
-                    reasonId, reasonName, reportType, reportTime, loc.getX(), loc.getY(), loc.getZ(),
-                    loc.getWorld().getName(), reportedX, reportedY, reportedZ, reportedWorld, chatMessages);
+            return db.insertAndGetId(sql, target.getServer(), submission.getReporterUuid().toString(),
+                    submission.getReporterName(), target.getUuid().toString(), target.getName(),
+                    reasonId, reasonName, reportType, submission.getReportTime(),
+                    reporter.getX(), reporter.getY(), reporter.getZ(), reporter.getWorld(),
+                    reported.getX(), reported.getY(), reported.getZ(), reported.getWorld(), chatMessages);
         } catch (SQLException e) {
             plugin.getLogger().severe("创建举报失败 -> " + e.getMessage());
             e.printStackTrace();

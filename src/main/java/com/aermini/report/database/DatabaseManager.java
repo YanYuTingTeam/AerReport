@@ -339,30 +339,30 @@ public class DatabaseManager {
     }
 
     public boolean isVolunteerPatrol(UUID playerUuid) {
-        String sql = "SELECT patrol FROM " + tablePrefix + "volunteer_state WHERE player_uuid = ?";
-        try (Connection conn = getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-            stmt.setString(1, playerUuid.toString());
-            try (ResultSet rs = stmt.executeQuery()) {
-                if (rs.next()) return rs.getBoolean("patrol");
-            }
-        } catch (SQLException e) {
-            plugin.getLogger().severe("检查志愿者巡查模式失败 -> " + e.getMessage());
-        }
-        return false;
+        return Boolean.TRUE.equals(queryVolunteerPatrolOrNull(playerUuid));
     }
 
     public Boolean queryVolunteerPatrolOrNull(UUID playerUuid) {
+        return queryPatrol(playerUuid, null, null);
+    }
+
+    // 普通玩家可以没有志愿者记录。查询失败时不能据此公开巡查玩家。
+    public boolean isRemotePatrolHidden(UUID playerUuid) {
+        return queryPatrol(playerUuid, false, true);
+    }
+
+    private Boolean queryPatrol(UUID playerUuid, Boolean missing, Boolean onFailure) {
         String sql = "SELECT patrol FROM " + tablePrefix + "volunteer_state WHERE player_uuid = ?";
         try (Connection conn = getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, playerUuid.toString());
             try (ResultSet rs = stmt.executeQuery()) {
                 if (rs.next()) return rs.getBoolean("patrol");
+                return missing;
             }
         } catch (SQLException e) {
             plugin.getLogger().warning("查询志愿者巡查模式失败 -> " + e.getMessage());
+            return onFailure;
         }
-        return null;
     }
 }

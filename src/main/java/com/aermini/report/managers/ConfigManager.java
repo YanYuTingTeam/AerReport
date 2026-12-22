@@ -137,7 +137,8 @@ public class ConfigManager {
     }
 
     public String getMessage(String path) {
-        String message = messageConfig.getString(path, "");
+        String message = messageConfig.getString(path);
+        if (message == null) return "";
         return ChatColor.translateAlternateColorCodes('&', message);
     }
 

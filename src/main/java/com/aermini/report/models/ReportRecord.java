@@ -12,6 +12,8 @@ public class ReportRecord {
     private String reporterName;
     private String reportedUuid;
     private String reportedName;
+    // 仅 /vtn 本次打开的菜单要求在线复核。通过 /vt 处理历史工单不受此限制。
+    private transient ReportTarget directTarget;
     private String reasonId;
     private String reasonName;
     private String reportType;
@@ -44,6 +46,33 @@ public class ReportRecord {
     private volatile String mergedReportIds;
 
     public ReportRecord() {}
+
+    /** 仅供 /vtn 预览。确认前不创建未处理工单。 */
+    public static ReportRecord directPreview(ReportSubmission submission, String messages) {
+        ReportRecord record = new ReportRecord();
+        ReportTarget target = submission.getTarget();
+        record.server = target.getServer();
+        record.reporterUuid = submission.getReporterUuid().toString();
+        record.reporterName = submission.getReporterName();
+        record.reportedUuid = target.getUuid().toString();
+        record.reportedName = target.getName();
+        record.reportTime = submission.getReportTime();
+        record.serverWorld = submission.getReporterPosition().getWorld();
+        record.serverX = submission.getReporterPosition().getX();
+        record.serverY = submission.getReporterPosition().getY();
+        record.serverZ = submission.getReporterPosition().getZ();
+        record.reportedWorld = submission.getReportedPosition().getWorld();
+        record.reportedX = submission.getReportedPosition().getX();
+        record.reportedY = submission.getReportedPosition().getY();
+        record.reportedZ = submission.getReportedPosition().getZ();
+        record.reasonId = "volunteer";
+        record.reasonName = "志愿者直接处罚";
+        record.reportType = "other";
+        record.chatMessages = messages;
+        record.directTarget = target;
+        return record;
+    }
+
     public static ReportRecord fromResultSet(ResultSet rs) throws SQLException {
         ReportRecord record = new ReportRecord();
         record.setId(rs.getInt("id"));
@@ -158,7 +187,9 @@ public class ReportRecord {
     public String getReporterUuid() {return reporterUuid;}
     public String getReporterName() {return reporterName;}
     public String getReportedUuid() {return reportedUuid;}
-    public String getReportedName() {return reportedName;}
+    public String getReportedName() {return directTarget == null ? reportedName : directTarget.getName();}
+    public ReportTarget getDirectTarget() {return directTarget;}
+    public void setDirectTarget(ReportTarget target) {this.directTarget = target;}
     public String getReasonId() {return reasonId;}
     public String getReasonName() {return reasonName;}
     public String getReportType() {return reportType;}

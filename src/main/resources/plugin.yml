@@ -11,7 +11,8 @@ commands:
     permission: aerreport.staff.main
     aliases: [volunteer, reports, vr]
   vtn:
-    permission: aerreport.staff.main
+    permission: aerreport.staff.main;aerreport.staff
+    usage: /vtn [玩家名]
   aerreport:
     permission: aerreport.admin
     aliases: [ar, are, areport]
@@ -19,6 +20,9 @@ commands:
 permissions:
   aerreport.use:
     default: true
+  aerreport.staff:
+    description: 允许按完整玩家名跨子服举报和直接处罚
+    default: op
   aerreport.staff.main:
     default: op
   aerreport.staff.alert:

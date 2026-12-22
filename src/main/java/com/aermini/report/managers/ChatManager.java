@@ -2,6 +2,7 @@ package com.aermini.report.managers;
 
 import com.aermini.report.AerReport;
 import com.aermini.report.database.DatabaseManager;
+import com.aermini.report.models.ReportTarget;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -54,10 +55,11 @@ public class ChatManager {
         }
     }
 
-    public String getRecentMessages(UUID uuid) {
-        List<String> messages = recentMessages.get(uuid);
-        if (messages == null || messages.isEmpty()) messages=getRecentMessagesFromDB(uuid);
-        if (messages.isEmpty()) return "";
+    public String getRecentMessages(ReportTarget target) {
+        // 玩家转服后，本地缓存可能仍是上一次停留时的聊天记录。
+        List<String> messages = target.getServer().equals(plugin.getServerName())
+                ? recentMessages.get(target.getUuid()) : null;
+        if (messages == null || messages.isEmpty()) messages = getRecentMessagesFromDB(target.getUuid());
         return String.join("\n", messages);
     }
 
