@@ -8,7 +8,9 @@ import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
 
 import com.aermini.report.AerReport;
 import com.aermini.report.managers.ConfigManager;
@@ -112,11 +114,11 @@ public class GUIManager {
         if (menuConfig == null) return;
         String title = menuConfig.getTitle();
         Inventory inv = Bukkit.createInventory(null, menuConfig.getSlot(), title);
-        List<Player> onlinePlayers = new ArrayList<>(Bukkit.getOnlinePlayers());
+        List<Player> onlinePlayers = reportManager.getVisibleReportTargets(player);
         List<Integer> slots = menuConfig.getSlots("player");
         int pageSize = slots.size();
-        int totalPages = (int) Math.ceil((double) onlinePlayers.size() / pageSize);
-        if (totalPages == 0) totalPages = 1;
+        int totalPages = pageSize == 0 ? 1 : Math.max(1, (onlinePlayers.size() + pageSize - 1) / pageSize);
+        page = Math.max(1, Math.min(page, totalPages));
         int startIndex = (page - 1) * pageSize;
         String nameTemplate = menuConfig.getName("player");
         List<String> playerLore = menuConfig.getLore("player");
@@ -128,13 +130,13 @@ public class GUIManager {
             inv.setItem(slots.get(i), item);
         }
         int prevSlot = getSlot(menuConfig, "prev");
-        if (prevSlot >= 0) {
+        if (prevSlot >= 0 && page > 1) {
             ItemStack prevItem = GUIUtils.createItem(menuConfig.getItem("prev"), 1,
                     menuConfig.getData("prev"), menuConfig.getName("prev"), new ArrayList<>());
             inv.setItem(prevSlot, prevItem);
         }
         int nextSlot = getSlot(menuConfig, "next");
-        if (nextSlot >= 0) {
+        if (nextSlot >= 0 && page < totalPages) {
             ItemStack nextItem = GUIUtils.createItem(menuConfig.getItem("next"), 1,
                     menuConfig.getData("next"), menuConfig.getName("next"), new ArrayList<>());
             inv.setItem(nextSlot, nextItem);
@@ -149,9 +151,44 @@ public class GUIManager {
         player.openInventory(inv);
     }
 
-    public void openReportReasonGUI(Player player, String targetName) {
+    public void hidePatrolFromReportMenus(Player target) {
+        MenuConfig reports = config.getMenuConfig("reports");
+        MenuConfig reason = config.getMenuConfig("report");
+        String listTitle = reports == null ? null : reports.getTitle();
+        String reasonTitle = reason == null ? null : reason.getTitle();
+        for (Player viewer : Bukkit.getOnlinePlayers()) {
+            InventoryView view = viewer.getOpenInventory();
+            if (view == null) continue;
+            if (listTitle != null && listTitle.equals(view.getTitle())) {
+                // 只刷新原本显示了该玩家的页面，避免隐身进服时其他人的菜单也闪动。
+                String name = reports.getName("player").replace("{players}", target.getName());
+                Inventory inv = view.getTopInventory();
+                for (int slot : reports.getSlots("player")) {
+                    if (slot < 0 || slot >= inv.getSize()) continue;
+                    ItemStack item = inv.getItem(slot);
+                    ItemMeta meta = item == null ? null : item.getItemMeta();
+                    if (meta != null && name.equals(meta.getDisplayName())) {
+                        openReportsGUI(viewer, reportManager.getPlayerPage(viewer.getUniqueId()));
+                        break;
+                    }
+                }
+            } else if (reasonTitle != null && reasonTitle.equals(view.getTitle())
+                    && target.getName().equalsIgnoreCase(getSelectedPlayer(viewer))) {
+                removeSelectedPlayer(viewer.getUniqueId());
+                viewer.closeInventory();
+            }
+        }
+    }
+
+    public void openReportReasonGUI(Player player, String name) {
+        Player target = reportManager.findVisibleReportTarget(player, name);
+        if (target == null) {
+            player.sendMessage(config.getMessage("player_offline"));
+            return;
+        }
         MenuConfig menuConfig = config.getMenuConfig("report");
         if (menuConfig == null) return;
+        String targetName = target.getName();
         selectedPlayers.put(player.getUniqueId(), targetName);
         String title = menuConfig.getTitle();
         Inventory inv = Bukkit.createInventory(null, menuConfig.getSlot(), title);

@@ -166,10 +166,14 @@ public class GUIListener implements Listener {
         ReasonConfig reason = findReasonByName(reasonName);
         if (reason != null) {
             String reportedName = guiManager.getSelectedPlayer(player);
+            guiManager.removeSelectedPlayer(player.getUniqueId());
             player.closeInventory();
             if (reportedName == null) return;
-            Player reported = Bukkit.getPlayerExact(reportedName);
-            if (reported == null) return;
+            Player reported = reportManager.findVisibleReportTarget(player, reportedName);
+            if (reported == null) {
+                player.sendMessage(configManager.getMessage("player_offline"));
+                return;
+            }
             UUID reportedId = reported.getUniqueId();
             plugin.getDatabaseManager().asyncRun(() -> {
                 if (reportManager.isInCooldownGlobal(player.getUniqueId())) {
