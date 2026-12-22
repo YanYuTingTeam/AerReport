@@ -329,7 +329,7 @@ public class GUIManager {
         List<Integer> slots = menuConfig.getSlots("report");
         for (int i = 0; i < reports.size() && i < slots.size(); i++) {
             ReportRecord record = reports.get(i);
-            ItemStack item = createReportItem(record, menuConfig, player);
+            ItemStack item = createReportItem(record, menuConfig);
             inv.setItem(slots.get(i), item);
         }
         panelCache.put(player.getUniqueId(), pageCache);
@@ -374,14 +374,22 @@ public class GUIManager {
         });
     }
 
-    private ItemStack createReportItem(ReportRecord record, MenuConfig menuConfig, Player viewer) {
-        List<String> lore = new ArrayList<>(menuConfig.getLore("report"));
+    private ItemStack createReportItem(ReportRecord record, MenuConfig menuConfig) {
+        List<String> lore = formatReportLore(record, menuConfig.getLore("report"));
+        String name = menuConfig.getName("report").replace("{reportID}", String.valueOf(record.getId()));
+        String itemMaterial = menuConfig.getSection().getString("report.item.normal", "DIAMOND");
+        int itemData = menuConfig.getSection().getInt("report.data.normal", 0);
+        return GUIUtils.createItem(itemMaterial, 1, itemData, name, lore);
+    }
+
+    static List<String> formatReportLore(ReportRecord record, List<String> templates) {
+        List<String> lore = new ArrayList<>(templates.size());
         String players = record.getMergedReporterNames() != null ? record.getMergedReporterNames() : record.getReporterName();
         String reasons = record.getMergedReasonNames() != null ? record.getMergedReasonNames() : record.getReasonName();
         String count = record.getMergedCount() > 0 ? String.valueOf(record.getMergedCount()) : String.valueOf(record.getReportCount());
-        for (int i = 0; i < lore.size(); i++) {
-            String line = lore.get(i);
-            line = line.replace("{server}", record.getServer())
+        String chat = record.getChatMessages() == null ? "" : record.getChatMessages();
+        for (String template : templates) {
+            String line = template.replace("{server}", record.getServer())
                       .replace("{player}", players)
                       .replace("{reported}", record.getReportedName())
                       .replace("{reportCount}", count)
@@ -390,14 +398,21 @@ public class GUIManager {
                       .replace("{reportTime}", record.getTimeWithSuffix())
                       .replace("{reportTimestamp}", String.valueOf(record.getReportTime()))
                       .replace("{reportTimeFormat}", record.getFormattedTime())
-                      .replace("{reportType}", record.getReportType())
-                      .replace("{reportChat}", record.getChatMessages() != null ? record.getChatMessages() : "");
-            lore.set(i, line);
+                      .replace("{reportType}", record.getReportType());
+            int chatIndex = line.indexOf("{reportChat}");
+            if (chatIndex < 0) {
+                lore.add(line);
+                continue;
+            }
+            // 客户端按 Lore 列表项换行。续行只继承模板样式，避免上一条消息的颜色影响下一条。
+            String[] rows = line.replace("{reportChat}", chat).split("\r\n|\r|\n", -1);
+            lore.add(rows[0]);
+            if (rows.length > 1) {
+                String style = ChatColor.getLastColors(line.substring(0, chatIndex));
+                for (int i = 1; i < rows.length; i++) lore.add(style + rows[i]);
+            }
         }
-        String name = menuConfig.getName("report").replace("{reportID}", String.valueOf(record.getId()));
-        String itemMaterial = menuConfig.getSection().getString("report.item.normal", "DIAMOND");
-        int itemData = menuConfig.getSection().getInt("report.data.normal", 0);
-        return GUIUtils.createItem(itemMaterial, 1, itemData, name, lore);
+        return lore;
     }
 
     public boolean canManage(Player player, ReportRecord record) {
@@ -479,25 +494,7 @@ public class GUIManager {
     private void setAdminPlayerItem(Inventory inv, MenuConfig menuConfig, ReportRecord record) {
         int slot = getSlot(menuConfig, "player");
         if (slot < 0 || slot >= inv.getSize()) return;
-        String players = record.getMergedReporterNames() != null ? record.getMergedReporterNames() : record.getReporterName();
-        String reasons = record.getMergedReasonNames() != null ? record.getMergedReasonNames() : record.getReasonName();
-        String count = record.getMergedCount() > 0 ? String.valueOf(record.getMergedCount()) : String.valueOf(record.getReportCount());
-        List<String> playerLore = new ArrayList<>(menuConfig.getLore("player"));
-        for (int i = 0; i < playerLore.size(); i++) {
-            String line = playerLore.get(i);
-            line = line.replace("{server}", record.getServer())
-                      .replace("{player}", players)
-                      .replace("{reported}", record.getReportedName())
-                      .replace("{reportCount}", count)
-                      .replace("{reportCounts}", String.valueOf(record.getReportCounts()))
-                      .replace("{reason}", reasons)
-                      .replace("{reportTime}", record.getTimeWithSuffix())
-                      .replace("{reportTimestamp}", String.valueOf(record.getReportTime()))
-                      .replace("{reportTimeFormat}", record.getFormattedTime())
-                      .replace("{reportType}", record.getReportType())
-                      .replace("{reportChat}", record.getChatMessages() != null ? record.getChatMessages() : "");
-            playerLore.set(i, line);
-        }
+        List<String> playerLore = formatReportLore(record, menuConfig.getLore("player"));
         inv.setItem(slot, GUIUtils.createHead(menuConfig.getItem("player"), menuConfig.getData("player"),
                 record.getReportedName(), menuConfig.getName("player").replace("{reportID}", String.valueOf(record.getId())),
                 playerLore));
