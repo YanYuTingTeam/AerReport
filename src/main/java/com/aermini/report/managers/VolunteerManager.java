@@ -14,6 +14,8 @@ import java.util.Map;
 import java.util.UUID;
 
 public class VolunteerManager {
+    public static final String PATROL_METADATA = "aerreport:patrol";
+
     private final AerReport plugin;
     private final DatabaseManager databaseManager;
     private final Map<UUID, org.bukkit.Location> originalLocations = new HashMap<>();
@@ -65,7 +67,7 @@ public class VolunteerManager {
     public void enterPatrol(Player player) {
         UUID uuid = player.getUniqueId();
         patrolSet.add(uuid);
-        player.setMetadata("aerreport:patrol", new FixedMetadataValue(plugin, true));
+        player.setMetadata(PATROL_METADATA, new FixedMetadataValue(plugin, true));
         databaseManager.asyncRun(() -> {
             try {
                 plugin.getRedisManager().run(j -> j.hset(RedisKeys.player(uuid), "patrol", "1"));
@@ -78,6 +80,7 @@ public class VolunteerManager {
                 applyPatrol(player);
             });
         });
+        plugin.getGUIManager().hidePatrolFromReportMenus(player);
     }
 
     public void exitPatrol(Player player) {
@@ -107,7 +110,7 @@ public class VolunteerManager {
 
     public void handleQuit(Player player) {
         UUID uuid = player.getUniqueId();
-        player.removeMetadata("aerreport:patrol", plugin);
+        player.removeMetadata(PATROL_METADATA, plugin);
         patrolSet.remove(uuid);
         originalLocations.remove(uuid);
     }
@@ -118,7 +121,7 @@ public class VolunteerManager {
 
     public void removeAllPatrolMetadata() {
         for (Player player : Bukkit.getOnlinePlayers()) {
-            player.removeMetadata("aerreport:patrol", plugin);
+            player.removeMetadata(PATROL_METADATA, plugin);
         }
     }
 
@@ -147,7 +150,7 @@ public class VolunteerManager {
             Bukkit.getScheduler().runTask(plugin, () -> {
                 if (player.isOnline() && !isPatrolling(uuid)) {
                     patrolSet.remove(uuid);
-                    player.removeMetadata("aerreport:patrol", plugin);
+                    player.removeMetadata(PATROL_METADATA, plugin);
                 }
             });
         }
@@ -159,7 +162,7 @@ public class VolunteerManager {
         patrolPlayer.setGameMode(GameMode.SPECTATOR);
         patrolPlayer.setAllowFlight(true);
         patrolPlayer.setFlying(true);
-        patrolPlayer.setMetadata("aerreport:patrol", new FixedMetadataValue(plugin, true));
+        patrolPlayer.setMetadata(PATROL_METADATA, new FixedMetadataValue(plugin, true));
         for (Player other : Bukkit.getOnlinePlayers()) {
             if (other.getUniqueId().equals(patrolPlayer.getUniqueId())) continue;
             other.hidePlayer(patrolPlayer);
@@ -171,7 +174,7 @@ public class VolunteerManager {
         if (patrolPlayer.getGameMode() == GameMode.SPECTATOR) patrolPlayer.setGameMode(GameMode.SURVIVAL);
         patrolPlayer.setFlying(false);
         patrolPlayer.setAllowFlight(false);
-        patrolPlayer.removeMetadata("aerreport:patrol", plugin);
+        patrolPlayer.removeMetadata(PATROL_METADATA, plugin);
         for (Player other : Bukkit.getOnlinePlayers()) {
             if (other.getUniqueId().equals(patrolPlayer.getUniqueId())) continue;
             other.showPlayer(patrolPlayer);

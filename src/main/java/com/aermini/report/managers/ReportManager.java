@@ -40,6 +40,27 @@ public class ReportManager {
         this.selectedReports = new java.util.concurrent.ConcurrentHashMap<>();
     }
 
+    // 玩家进服时可能已标记巡查，但异步恢复巡查状态和 hidePlayer 还未完成。
+    private boolean isReportTargetVisible(Player viewer, Player target) {
+        return target != null && target.isOnline()
+                && !plugin.isPatrolling(target.getUniqueId())
+                && !target.hasMetadata(VolunteerManager.PATROL_METADATA)
+                && viewer.canSee(target);
+    }
+
+    public List<Player> getVisibleReportTargets(Player viewer) {
+        List<Player> targets = new ArrayList<>();
+        for (Player target : Bukkit.getOnlinePlayers()) {
+            if (isReportTargetVisible(viewer, target)) targets.add(target);
+        }
+        return targets;
+    }
+
+    public Player findVisibleReportTarget(Player viewer, String name) {
+        Player target = Bukkit.getPlayerExact(name);
+        return isReportTargetVisible(viewer, target) ? target : null;
+    }
+
     public boolean isInCooldown(UUID uuid) {
         if (!cooldowns.containsKey(uuid)) return false;
         long lastTime = cooldowns.get(uuid);

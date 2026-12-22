@@ -3,13 +3,16 @@ package com.aermini.report.commands;
 import com.aermini.report.AerReport;
 import com.aermini.report.gui.GUIManager;
 import com.aermini.report.managers.ReportManager;
-import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
-import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabExecutor;
 import org.bukkit.entity.Player;
+import org.bukkit.util.StringUtil;
 
-public class ReportCommand implements CommandExecutor {
+import java.util.ArrayList;
+import java.util.List;
+
+public class ReportCommand implements TabExecutor {
     private final AerReport plugin;
     private final ReportManager reportManager;
     private final GUIManager guiManager;
@@ -41,12 +44,17 @@ public class ReportCommand implements CommandExecutor {
             guiManager.openReportsGUI(player, 1);
             return;
         }
-        String targetName = args[0];
-        Player target = Bukkit.getPlayerExact(targetName);
-        if (target == null) {
-            player.sendMessage(plugin.getConfigManager().getMessage("player_offline"));
-            return;
+        guiManager.openReportReasonGUI(player, args[0]);
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        List<String> names = new ArrayList<>();
+        if (!(sender instanceof Player) || args.length != 1) return names;
+        for (Player target : reportManager.getVisibleReportTargets((Player) sender)) {
+            if (StringUtil.startsWithIgnoreCase(target.getName(), args[0])) names.add(target.getName());
         }
-        guiManager.openReportReasonGUI(player, targetName);
+        names.sort(String.CASE_INSENSITIVE_ORDER);
+        return names;
     }
 }

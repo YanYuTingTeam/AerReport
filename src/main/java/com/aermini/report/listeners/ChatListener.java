@@ -15,6 +15,7 @@ import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerToggleFlightEvent;
 
 import com.aermini.report.AerReport;
+import com.aermini.report.managers.VolunteerManager;
 import com.aermini.report.utils.RedisKeys;
 
 import net.md_5.bungee.api.chat.ClickEvent;
@@ -43,7 +44,7 @@ public class ChatListener implements Listener {
         Player player = event.getPlayer();
         if (!player.hasPermission("aerreport.staff.main")) return;
         if (plugin.getDatabaseManager().isVolunteerPatrol(player.getUniqueId())) {
-            player.setMetadata("aerreport:patrol", new FixedMetadataValue(plugin, true));
+            player.setMetadata(VolunteerManager.PATROL_METADATA, new FixedMetadataValue(plugin, true));
             event.setJoinMessage(null);
         }
     }
@@ -77,8 +78,10 @@ public class ChatListener implements Listener {
                 boolean patrol = plugin.getVolunteerManager().syncPatrolFromDb(player);
                 if (patrol) {
                     Bukkit.getScheduler().runTask(plugin, () -> {
+                        if (!player.isOnline() || !plugin.isPatrolling(joinUuid)) return;
                         plugin.getVolunteerManager().applyPatrol(player);
                         plugin.getVolunteerManager().schedulePatrolReapply(player);
+                        plugin.getGUIManager().hidePatrolFromReportMenus(player);
                     });
                 }
             });
