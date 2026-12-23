@@ -159,14 +159,18 @@ public class ReportManager {
         ReportTarget target = submission.getTarget();
         ReportSubmission.Position reporter = submission.getReporterPosition();
         ReportSubmission.Position reported = submission.getReportedPosition();
-        String sql = "INSERT INTO " + db.getTablePrefix() + "reports " + REPORT_COLUMNS + ")" +
-                REPORT_VALUES + "'pending')";
+        // 主线程采集现场后才排队写入。若独立子服已处理这次离线，禁止迟到的提交再生成待处理单。
+        String sql = "INSERT INTO " + db.getTablePrefix() + "reports " + REPORT_COLUMNS + ") " +
+                "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending' FROM DUAL " +
+                "WHERE NOT EXISTS (SELECT 1 FROM " + db.getTablePrefix() +
+                "disconnects WHERE uuid=? AND disconnected_at>=?)";
         try {
             return db.insertAndGetId(sql, target.getServer(), submission.getReporterUuid().toString(),
                     submission.getReporterName(), target.getUuid().toString(), target.getName(),
                     reasonId, reasonName, reportType, submission.getReportTime(),
                     reporter.getX(), reporter.getY(), reporter.getZ(), reporter.getWorld(),
-                    reported.getX(), reported.getY(), reported.getZ(), reported.getWorld(), chatMessages);
+                    reported.getX(), reported.getY(), reported.getZ(), reported.getWorld(), chatMessages,
+                    target.getUuid().toString(), submission.getReportTime());
         } catch (SQLException e) {
             plugin.getLogger().severe("创建举报失败 -> " + e.getMessage());
             e.printStackTrace();
@@ -515,7 +519,7 @@ public class ReportManager {
     public void finishProcess(int reportId, String staffUuid, String staffName, String reasonId,
                               String reasonName, Consumer<Boolean> callback) {
         String sql = "UPDATE " + db.getTablePrefix() + "reports SET processed_reason_id = ?, " +
-                "processed_reason_name = ?, ban_id = ?, processing_by = NULL, processing_time = NULL, " +
+                "processed_reason_name = ?, ban_id = ?, processing_by = NULL, processing_time = NULL, processing_since = NULL, " +
                 "auto_follow = FALSE WHERE id = ? AND status = 'processed' AND processed_by = ?";
         db.asyncRun(() -> {
             boolean ok = false;
@@ -543,21 +547,11 @@ public class ReportManager {
     }
 
     public void releaseProcessClaim(int reportId, String staffUuid) {
-        String sql = "UPDATE " + db.getTablePrefix() + "reports SET " +
-                "processing_by = IF(processing_time > ?, processing_by, NULL), " +
-                "processing_time = IF(processing_by IS NULL, NULL, processing_time), " +
-                "auto_follow = IF(processing_by IS NULL, FALSE, auto_follow), " +
-                "status = IF(processing_by IS NULL, 'pending', 'processing'), " +
-                "processed_by = NULL, processed_by_name = NULL, processed_time = NULL " +
-                "WHERE reported = ? AND (report_type = ? OR (reason_id = 'volunteer' AND report_type = 'other')) " +
-                "AND processed_by = ? AND status = 'processed' " +
-                "AND processed_time = ? AND ban_id IS NULL" + excludeDirectClose("");
         db.asyncRun(() -> {
             ReportRecord record = getReport(reportId);
             if (record == null) return;
             try {
-                db.update(sql, System.currentTimeMillis() - ReportTrackingStore.LEASE_MS,
-                        record.getReportedUuid(), record.getReportType(), staffUuid, record.getProcessedTime());
+                getTrackingStore().rollback(record, staffUuid);
             } catch (SQLException e) {
                 plugin.getLogger().warning("回滚举报处理状态失败 -> " + e.getMessage());
             }
@@ -686,7 +680,7 @@ public class ReportManager {
                                   String staffUuid, String staffName, long processTime,
                                   String reasonId, String reasonName, String banId) {
         String sql = "UPDATE " + db.getTablePrefix() + "reports SET linked_report_id = ?, " +
-                "processing_by = NULL, processing_time = NULL, auto_follow = FALSE " +
+                "processing_by = NULL, processing_time = NULL, processing_since = NULL, auto_follow = FALSE " +
                 "WHERE reported = ? AND (report_type = ? OR (reason_id = 'volunteer' AND report_type = 'other')) " +
                 "AND id != ? AND status = 'processed' AND processed_by = ? AND processed_time = ?" + excludeDirectClose("");
         try {
@@ -798,7 +792,7 @@ public class ReportManager {
 
     public int resetAllReports() {
         String sql = "UPDATE " + db.getTablePrefix() + "reports SET status = 'pending', " +
-                "processing_by = NULL, processing_time = NULL, auto_follow = FALSE, processed_by = NULL, processed_by_name = NULL, " +
+                "processing_by = NULL, processing_time = NULL, processing_since = NULL, auto_follow = FALSE, processed_by = NULL, processed_by_name = NULL, " +
                 "processed_time = NULL, processed_reason_id = NULL, processed_reason_name = NULL, " +
                 "ban_id = NULL, linked_report_id = NULL WHERE ban_id IS NULL" + excludeDirectClose("");
         try {
@@ -835,6 +829,7 @@ public class ReportManager {
             totalCount += reportsCount;
             plugin.getLogger().info("已清空 " + reportsCount + " 条举报记录");
 
+            totalCount += db.update("DELETE FROM " + db.getTablePrefix() + "disconnects");
             String playersSql = "DELETE FROM " + db.getTablePrefix() + "players";
             int playersCount = db.update(playersSql);
             totalCount += playersCount;

@@ -112,6 +112,10 @@ public class AerReport extends JavaPlugin {
             trackingManager.restore(player, false);
         }
         getServer().getScheduler().runTaskTimer(this, trackingManager::heartbeat, 20L, 300L);
+        // 同一子服可能连接多台代理。每条连接独立注册，代理重载后也会自动恢复。
+        getServer().getScheduler().runTaskTimer(this, () -> {
+            for (Player player : Bukkit.getOnlinePlayers()) playerDataManager.registerDisconnectChannel(player);
+        }, 20L, 600L);
         getServer().getScheduler().runTaskTimer(this, banBroadcastManager::poll, 20L, 20L);
         getServer().getScheduler().runTaskTimerAsynchronously(this, banBroadcastManager::cleanup, 1200L, 1200L);
         getServer().getScheduler().runTaskTimer(this, () -> {

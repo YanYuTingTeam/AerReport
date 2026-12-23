@@ -32,6 +32,8 @@ public class PlayerDataManager {
     // 请求、响应和超时都在主线程处理。按名字查询还要区分同一玩家的多次请求。
     private final Map<UUID, List<Consumer<String>>> serverCallbacks = new HashMap<>();
     private final Map<String, PendingLookup> lookups = new HashMap<>();
+    // 仅本次登录注册过的连接可接收断线通知，旧连接的包不能在重连后复用。
+    private final Map<Player, String> disconnectTokens = new java.util.IdentityHashMap<>();
 
     private static final class PendingLookup {
         final Player requester;
@@ -72,7 +74,9 @@ public class PlayerDataManager {
                         String jsonStr = in.readUTF();
                         JsonObject resp = new JsonParser().parse(jsonStr).getAsJsonObject();
 
-                        if (RESOLVE.equals(stringField(resp, "event"))) {
+                        if ("reportDisconnect".equals(stringField(resp, "event"))) {
+                            onMain(() -> receiveDisconnect(player, resp));
+                        } else if (RESOLVE.equals(stringField(resp, "event"))) {
                             onMain(() -> receiveLookup(player, resp));
                         } else if ("reportTargetMoved".equals(stringField(resp, "event"))) {
                             String watch = stringField(resp, "watchId");
@@ -101,6 +105,55 @@ public class PlayerDataManager {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         new DataOutputStream(bytes).writeUTF(request.toString());
         sender.sendPluginMessage(plugin, CHANNEL, bytes.toByteArray());
+    }
+
+    public void registerDisconnectChannel(Player player) {
+        if (!player.isOnline()) return;
+        String token = disconnectTokens.computeIfAbsent(player, key -> UUID.randomUUID().toString());
+        JsonObject ready = new JsonObject();
+        ready.addProperty("event", "reportDisconnectReady");
+        ready.addProperty("token", token);
+        try {
+            send(player, ready);
+        } catch (IOException | RuntimeException e) {
+            plugin.getLogger().warning("注册代理离线通知失败 -> " + e.getMessage());
+        }
+    }
+
+    public void unregisterDisconnectChannel(Player player) {
+        disconnectTokens.remove(player);
+    }
+
+    private void receiveDisconnect(Player carrier, JsonObject message) {
+        String token = disconnectTokens.get(carrier);
+        if (token == null || !token.equals(stringField(message, "token"))) return;
+        String rawId = stringField(message, "uuid");
+        JsonElement time = message.get("at");
+        if (rawId == null || rawId.length() != 36 || time == null || !time.isJsonPrimitive()
+                || !time.getAsJsonPrimitive().isNumber()) return;
+        final UUID id;
+        final long at;
+        try {
+            id = UUID.fromString(rawId);
+            at = Long.parseLong(time.getAsString());
+        } catch (IllegalArgumentException invalid) {
+            return;
+        }
+        // 无玩家的代理可能延后补发。按原始断线时间处理，绝不用接收时间代替。
+        if (!id.toString().equalsIgnoreCase(rawId) || at <= 0 || at > System.currentTimeMillis() + 5000L) return;
+        plugin.getTrackingManager().disconnect(id, at, () -> {
+            if (!token.equals(disconnectTokens.get(carrier)) || !carrier.isOnline()) return;
+            JsonObject ack = new JsonObject();
+            ack.addProperty("event", "reportDisconnectAck");
+            ack.addProperty("token", token);
+            ack.addProperty("uuid", id.toString());
+            ack.addProperty("at", at);
+            try {
+                send(carrier, ack);
+            } catch (IOException | RuntimeException e) {
+                plugin.getLogger().warning("回复代理离线通知失败 -> " + e.getMessage());
+            }
+        });
     }
 
     public void watchTarget(Player staff, String watchId, String targetUuid) {
@@ -177,7 +230,8 @@ public class PlayerDataManager {
                 || server.length() > 64 || "unknown".equalsIgnoreCase(server)) return null;
         try {
             UUID id = UUID.fromString(uuid);
-            return id.toString().equalsIgnoreCase(uuid) ? new ReportTarget(id, name, server) : null;
+            boolean pending = new JsonPrimitive(true).equals(response.get("reportDisconnectPending"));
+            return id.toString().equalsIgnoreCase(uuid) ? new ReportTarget(id, name, server, pending) : null;
         } catch (IllegalArgumentException e) {
             return null;
         }

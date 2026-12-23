@@ -51,6 +51,10 @@ public class ChatListener implements Listener {
     public void onPlayerJoin(PlayerJoinEvent event) {
         final Player player = event.getPlayer();
         plugin.getPlayerDataManager().recordPlayerJoin(player.getName());
+        // 等代理完成这条子服连接的交接，注册可承载离线通知的通道。
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (player.isOnline()) plugin.getPlayerDataManager().registerDisconnectChannel(player);
+        }, 2L);
         plugin.getBungeeManager().onPlayerJoin(player);
         // 传送独立于待处理数量提醒，进服就读取本次请求。
         if (player.hasPermission("aerreport.staff.main")) {
@@ -143,6 +147,7 @@ public class ChatListener implements Listener {
         plugin.getTrackingManager().forget(player);
         plugin.getTrackingManager().targetLeft(uuid);
         plugin.getVolunteerManager().handleQuit(player);
+        plugin.getPlayerDataManager().unregisterDisconnectChannel(player);
         plugin.getPlayerDataManager().clearPlayerJoinTime(player.getName());
         plugin.getReportManager().updatePlayerInfo(
                 uuid,

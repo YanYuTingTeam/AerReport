@@ -122,13 +122,23 @@ public class GUIManager {
     }
 
     public void refreshOpenPanels() {
-        if (refreshingPanels || windows.isEmpty()) return;
+        if (refreshingPanels) return;
         Map<UUID, MenuWindow> panels = new HashMap<>();
+        Map<UUID, ReportRecord> selected = new HashMap<>();
         Set<Integer> ids = new HashSet<>();
+        // 离线通知可能由其他子服处理。追踪即使已关窗也要校验，复用列表的批量查询。
+        Map<UUID, ReportRecord> tracked = plugin.getTrackingManager().trackedReports();
+        for (ReportRecord record : tracked.values()) ids.add(record.getId());
         windows.forEach((viewer, window) -> {
-            if (window.reportsBySlot == null || window.reportsBySlot.isEmpty()) return;
+            if (window.reportsBySlot != null) {
+                for (ReportRecord record : window.reportsBySlot.values()) ids.add(record.getId());
+            } else {
+                ReportRecord record = reportManager.getSelectedReport(viewer);
+                if (record == null || record.getDirectTarget() != null || record.getId() <= 0) return;
+                selected.put(viewer, record);
+                ids.add(record.getId());
+            }
             panels.put(viewer, window);
-            for (ReportRecord record : window.reportsBySlot.values()) ids.add(record.getId());
         });
         if (ids.isEmpty()) return;
         refreshingPanels = true;
@@ -138,13 +148,25 @@ public class GUIManager {
             Bukkit.getScheduler().runTask(plugin, () -> {
                 refreshingPanels = false;
                 MenuConfig panel = config.getMenuConfig("panel");
-                if (states == null || panel == null) return;
+                if (states == null) return;
+                plugin.getTrackingManager().discardEnded(tracked, states);
                 panels.forEach((viewer, window) -> {
                     if (windows.get(viewer) != window) return;
                     Player player = Bukkit.getPlayer(viewer);
                     if (player == null || !player.isOnline()
                             || !window.inventory.equals(player.getOpenInventory().getTopInventory())) return;
-                    refreshPanel(window, panel, states);
+                    if (window.reportsBySlot != null) {
+                        if (panel != null) refreshPanel(window, panel, states);
+                        return;
+                    }
+                    ReportRecord record = selected.get(viewer);
+                    if (reportManager.getSelectedReport(viewer) != record) return;
+                    String status = states.get(record.getId());
+                    if ("fake".equals(status) || (window.tracked && "pending".equals(status))) {
+                        reportManager.removeSelectedReport(viewer);
+                        player.closeInventory();
+                        player.sendMessage(config.getMessage("gui.report-already-processed"));
+                    }
                 });
             });
         });

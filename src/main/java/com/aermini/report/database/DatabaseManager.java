@@ -92,6 +92,7 @@ public class DatabaseManager {
                 "status ENUM('pending', 'processing', 'processed', 'fake', 'unbanned') DEFAULT 'pending', " +
                 "processing_by VARCHAR(36), " +
                 "processing_time BIGINT, " +
+                "processing_since BIGINT, " +
                 "auto_follow BOOLEAN NOT NULL DEFAULT FALSE, " +
                 "processed_by VARCHAR(36), " +
                 "processed_by_name VARCHAR(64), " +
@@ -190,17 +191,11 @@ public class DatabaseManager {
                     "target CHAR(36) NOT NULL, name VARCHAR(64) NOT NULL, claim_time BIGINT NOT NULL, " +
                     "expires_at BIGINT NOT NULL, state VARCHAR(12) NOT NULL DEFAULT 'waiting', " +
                     "INDEX idx_notice_pending (state, expires_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
-            // 旧库仅需补自动跟服开关，已升级的服务器无需再执行该 DDL。
-            try (ResultSet ignored = stmt.executeQuery("SELECT auto_follow FROM " + tablePrefix + "reports LIMIT 0")) {
-                // 列已存在
-            } catch (SQLException missing) {
-                if (missing.getErrorCode() != 1054) throw missing;
-                try {
-                    stmt.execute("ALTER TABLE " + tablePrefix + "reports ADD COLUMN auto_follow BOOLEAN NOT NULL DEFAULT FALSE");
-                } catch (SQLException race) {
-                    if (race.getErrorCode() != 1060) throw race; // 另一子服已完成迁移
-                }
-            }
+            // 保留最后一次真正断线的时间，拦截迟到的追踪、举报入库和处罚回滚。
+            stmt.execute("CREATE TABLE IF NOT EXISTS " + tablePrefix + "disconnects (" +
+                    "uuid VARCHAR(36) PRIMARY KEY, disconnected_at BIGINT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+            ensureReportColumn(stmt, "auto_follow", "BOOLEAN NOT NULL DEFAULT FALSE");
+            ensureReportColumn(stmt, "processing_since", "BIGINT");
             try {
                 stmt.execute("ALTER TABLE " + tablePrefix + "reports " +
                         "MODIFY COLUMN status ENUM('pending','processing','processed','fake','unbanned') DEFAULT 'pending'");
@@ -211,6 +206,20 @@ public class DatabaseManager {
         } catch (SQLException e) {
             plugin.getLogger().severe("创建数据表失败 -> " + e.getMessage());
             e.printStackTrace();
+        }
+    }
+
+    private void ensureReportColumn(Statement stmt, String column, String type) throws SQLException {
+        String table = tablePrefix + "reports";
+        try (ResultSet ignored = stmt.executeQuery("SELECT " + column + " FROM " + table + " LIMIT 0")) {
+            // 已升级的子服不再执行 ALTER。
+        } catch (SQLException missing) {
+            if (missing.getErrorCode() != 1054) throw missing;
+            try {
+                stmt.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + type);
+            } catch (SQLException race) {
+                if (race.getErrorCode() != 1060) throw race; // 其他子服同时完成了迁移。
+            }
         }
     }
 

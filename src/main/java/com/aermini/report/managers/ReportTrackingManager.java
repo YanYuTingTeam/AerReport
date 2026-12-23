@@ -91,7 +91,8 @@ public final class ReportTrackingManager {
         String staff = viewer.toString();
         String name = player.getName();
         BooleanSupplier current = plugin.getGUIManager().getTargetResolver().beginRequest(viewer);
-        query(player, () -> track ? store.start(cached, staff, name) : plugin.getReportManager().getReport(cached.getId()),
+        long requestedAt = System.currentTimeMillis();
+        query(player, () -> track ? store.start(cached, staff, name, requestedAt) : plugin.getReportManager().getReport(cached.getId()),
                 record -> {
                     boolean own = record != null && record.isProcessing() && staff.equals(record.getProcessingBy());
                     if (own) bind(player, record);
@@ -185,6 +186,34 @@ public final class ReportTrackingManager {
         }
     }
 
+    /** 载体可以是任意在线玩家。事务提交后才向代理回执，失败时由代理补发。 */
+    public void disconnect(UUID player, long at, Runnable acknowledge) {
+        plugin.getDatabaseManager().asyncRun(() -> {
+            try {
+                store.disconnect(player, at);
+                if (plugin.isEnabled()) Bukkit.getScheduler().runTask(plugin, acknowledge);
+            } catch (SQLException e) {
+                plugin.getLogger().warning("处理代理离线举报失败 -> " + player + ": " + e.getMessage());
+            }
+        });
+    }
+
+    public Map<UUID, ReportRecord> trackedReports() {
+        Map<UUID, ReportRecord> snapshot = new HashMap<>();
+        sessions.forEach((id, session) -> snapshot.put(id, session.record));
+        return snapshot;
+    }
+
+    public void discardEnded(Map<UUID, ReportRecord> snapshot, Map<Integer, String> states) {
+        snapshot.forEach((id, record) -> {
+            Session session = sessions.get(id);
+            if (session == null || session.record != record) return;
+            String status = states.get(record.getId());
+            // processed 可能只是正在等待处罚执行，不在这里打断。
+            if ("fake".equals(status) || "pending".equals(status)) forget(session.staff);
+        });
+    }
+
     private void subscribe(Session session) {
         plugin.getPlayerDataManager().watchTarget(session.staff, session.watch, session.record.getReportedUuid());
     }
@@ -248,7 +277,8 @@ public final class ReportTrackingManager {
         Player staff = session.staff;
         String staffId = staff.getUniqueId().toString();
         plugin.getPlayerDataManager().resolveOnlinePlayer(staff, session.record.getReportedName(), target -> {
-            if (target == null || request != session.lookup || !watching(session)
+            // 快速重连时，代理可能正在补发上次断线。旧工单不能把志愿者拉到目标服。
+            if (target == null || target.isDisconnectPending() || request != session.lookup || !watching(session)
                     || !session.record.getReportedUuid().equalsIgnoreCase(target.getUuid().toString())
                     || !differentServer(target)) return;
             query(staff, () -> {
