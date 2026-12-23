@@ -470,22 +470,18 @@ public class GUIListener implements Listener {
         }
         else if (clickType == ClickType.RIGHT) {
             if (!currentServer.equals("unknown")) plugin.getVolunteerManager().enterObserverMode(player, currentServer);
-            Player target = Bukkit.getPlayerExact(targetName);
-            if (target != null && target.isOnline()) {
-                plugin.getTeleportManager().saveAndSetSpectatorMode(player);
-                player.teleport(target.getLocation());
-                player.sendMessage(configManager.getMessage("teleport.to-player-current", placeholders));
-                return;
-            }
-            // 优先用缓存子服(打开 admin GUI 时已预查), 省掉 getPlayerServer 的 2s 等待
+            UUID targetId = UUID.fromString(targetUuid);
+            if (teleportIfLocal(player, targetId, placeholders)) return;
+            // 刚离开本服时，旧缓存不能用于发起到本服的 Connect。
             String cachedServer = guiManager.getCachedPlayerServer(targetUuid);
-            if (cachedServer != null) {
+            if (cachedServer != null && !cachedServer.equalsIgnoreCase(currentServer)) {
                 handleCrossServerTeleport(player, targetUuid, targetName, cachedServer, placeholders);
                 return;
             }
-            // 缓存未命中, 走 AerServerMonitor 查询
-            plugin.getPlayerDataManager().getPlayerServer(java.util.UUID.fromString(targetUuid), server -> {
-                if (server == null) {
+            plugin.getPlayerDataManager().getPlayerServer(targetId, server -> {
+                if (!player.isOnline() || !plugin.isPatrolling(player.getUniqueId())) return;
+                if (teleportIfLocal(player, targetId, placeholders)) return;
+                if (server == null || server.equalsIgnoreCase(plugin.getServerName())) {
                     player.sendMessage(configManager.getMessage("teleport.player-not-found"));
                     return;
                 }
@@ -494,17 +490,17 @@ public class GUIListener implements Listener {
         }
     }
 
+    private boolean teleportIfLocal(Player player, UUID targetId, Map<String, String> placeholders) {
+        Player target = Bukkit.getPlayer(targetId);
+        if (target == null || !target.isOnline()) return false;
+        plugin.getTeleportManager().saveAndSetSpectatorMode(player);
+        boolean sent = player.teleport(target.getLocation());
+        player.sendMessage(configManager.getMessage(sent ? "teleport.to-player-current" : "teleport.fail", placeholders));
+        return true;
+    }
+
     private void handleCrossServerTeleport(Player player, String targetUuid, String targetName,
                                             String server, Map<String, String> placeholders) {
-        if (server.equals(plugin.getServerName())) {
-            Player targetNow = Bukkit.getPlayerExact(targetName);
-            if (targetNow != null && targetNow.isOnline()) {
-                plugin.getTeleportManager().saveAndSetSpectatorMode(player);
-                player.teleport(targetNow.getLocation());
-                player.sendMessage(configManager.getMessage("teleport.to-player-current", placeholders));
-                return;
-            }
-        }
         plugin.getTeleportManager().createTeleportRequest(
                 player.getUniqueId().toString(),
                 targetUuid,
@@ -514,7 +510,7 @@ public class GUIListener implements Listener {
                 "current",
                 false,
                 () -> {
-                    if (!player.isOnline()) return;
+                    if (!player.isOnline() || !plugin.isPatrolling(player.getUniqueId())) return;
                     plugin.getBungeeManager().sendServerInvite(player.getUniqueId(), UUID.fromString(targetUuid), server);
                     plugin.getBungeeManager().sendToServer(player, server);
                 }

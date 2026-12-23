@@ -8,6 +8,7 @@ import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
+import org.bukkit.metadata.FixedMetadataValue;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -16,9 +17,10 @@ import java.sql.SQLException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.Consumer;
 
 public class TeleportManager {
+    private static final String DIRECT_TELEPORT = "aerreport:direct-teleport";
+    private static final long REQUEST_LIFETIME_MS = 30_000L;
     private final AerReport plugin;
     private final DatabaseManager db;
     private final Map<UUID, GameMode> originalGameModes = new HashMap<>();
@@ -64,7 +66,8 @@ public class TeleportManager {
                     Player staff = plugin.getServer().getPlayer(UUID.fromString(staffUuid));
                     if (staff != null && staff.isOnline()) {
                         saveAndSetSpectatorMode(staff);
-                        executeTeleportCommands(staff, targetName);
+                        // 实时传送只在到达后执行一次配置命令。
+                        if (!"current".equals(teleportType)) executeTeleportCommands(staff, targetName);
                     }
                 }
                 if (afterSave != null) afterSave.run();
@@ -88,88 +91,88 @@ public class TeleportManager {
         return originalGameModes.containsKey(playerUuid);
     }
 
-    public void checkAndProcessTeleportRequest(UUID staffUuid) {
-        getPendingRequestAsync(staffUuid, request -> {
-            if (request != null) {
-                processTeleportRequest(request);
-                markRequestProcessed(request.getId());
-            }
+    public void processTeleportRequest(Player staff) {
+        UUID staffId = staff.getUniqueId();
+        db.asyncRun(() -> {
+            TeleportRequest request = takeLatestRequest(staffId);
+            if (request == null || !plugin.isEnabled()) return;
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (!staff.isOnline() || Bukkit.getPlayer(staffId) != staff
+                        || !staff.hasPermission("aerreport.staff.main") || !plugin.isPatrolling(staffId)) return;
+                String server = plugin.getServerName();
+                if (!"unknown".equalsIgnoreCase(server) && !request.getTargetServer().equalsIgnoreCase(server)) return;
+                if ("current".equals(request.getTeleportType())) {
+                    teleportToPlayer(staff, request);
+                } else if ("report_time".equals(request.getTeleportType())) {
+                    teleportToReportLocation(staff, request);
+                }
+            });
         });
     }
 
-    private TeleportRequest getPendingRequest(String staffUuid) {
-        String sql = "SELECT * FROM " + db.getTablePrefix() + "teleport " +
-                "WHERE staff_uuid = ? AND processed = ? ORDER BY created_time DESC LIMIT 1";
-        try (Connection conn = db.getConnection();
-             PreparedStatement stmt = conn.prepareStatement(sql)) {
-            stmt.setString(1, staffUuid);
-            stmt.setBoolean(2, false);
-            try (ResultSet rs = stmt.executeQuery()) {
-                if (rs.next()) return TeleportRequest.fromResultSet(rs);
+    // 在传送前一次性领取最新请求，并作废更早的点击。目标不在或传送被取消时不会留到下次进服。
+    private TeleportRequest takeLatestRequest(UUID staffId) {
+        String table = db.getTablePrefix() + "teleport";
+        String sql = "SELECT * FROM " + table +
+                " WHERE staff_uuid=? AND processed=FALSE AND created_time>=? ORDER BY id DESC LIMIT 1";
+        try (Connection conn = db.getConnection(); PreparedStatement select = conn.prepareStatement(sql)) {
+            select.setString(1, staffId.toString());
+            select.setLong(2, System.currentTimeMillis() - REQUEST_LIFETIME_MS);
+            TeleportRequest request;
+            try (ResultSet rs = select.executeQuery()) {
+                if (!rs.next()) return null;
+                request = TeleportRequest.fromResultSet(rs);
+            }
+            try (PreparedStatement take = conn.prepareStatement("UPDATE " + table +
+                    " SET processed=TRUE WHERE staff_uuid=? AND processed=FALSE AND id<=?")) {
+                take.setString(1, staffId.toString());
+                take.setInt(2, request.getId());
+                return take.executeUpdate() > 0 ? request : null;
             }
         } catch (SQLException e) {
-            plugin.getLogger().severe("获取传送请求失败 -> " + e.getMessage());
+            plugin.getLogger().severe("领取传送请求失败 -> " + e.getMessage());
+            return null;
         }
-        return null;
     }
 
-    public void getPendingRequestAsync(UUID staffUuid, Consumer<TeleportRequest> callback) {
-        db.asyncRun(() -> {
-            TeleportRequest request = getPendingRequest(staffUuid.toString());
-            if (!plugin.isEnabled()) return;
-            Bukkit.getScheduler().runTask(plugin, () -> callback.accept(request));
-        });
-    }
-
-    public void processTeleportRequest(Player player) {
-        getPendingRequestAsync(player.getUniqueId(), request -> {
-            if (request != null) {
-                processTeleportRequest(request);
-                markRequestProcessed(request.getId());
-            }
-        });
-    }
-
-    private void processTeleportRequest(TeleportRequest request) {
-        Player staff = Bukkit.getPlayer(UUID.fromString(request.getStaffUuid()));
-        if (staff == null || !staff.isOnline()) return;
-        String targetName = request.getTargetName();
+    private void teleportToPlayer(Player staff, TeleportRequest request) {
+        Player target = Bukkit.getPlayer(UUID.fromString(request.getTargetUuid()));
+        if (target == null || !target.isOnline()) {
+            staff.sendMessage(plugin.getConfigManager().getMessage("teleport.fail"));
+            return;
+        }
         saveAndSetSpectatorMode(staff);
-        executeTeleportCommands(staff, targetName);
-        if (request.getTeleportType().equals("report_time") || 
-            request.getTeleportType().equals("current")) {
-            
-            // 传送到现在位置
-            if (request.getTeleportType().equals("current")) {
-                Player target = Bukkit.getPlayer(UUID.fromString(request.getTargetUuid()));
-                if (target != null && target.isOnline()) {
-                    staff.teleport(target.getLocation());
-                    staff.sendMessage(plugin.getConfigManager().getMessage("teleport.success-current"));
-                    return;
-                }
-            }
-            
-            // 传送到举报时位置
-            if (request.getTargetX() != 0 || request.getTargetY() != 0 || request.getTargetZ() != 0) {
-                World world = Bukkit.getWorld(request.getTargetWorld());
-                if (world != null) {
-                    Location loc = new Location(world, 
-                            request.getTargetX(), 
-                            request.getTargetY(), 
-                            request.getTargetZ());
-                    staff.teleport(loc);
-                    staff.sendMessage(plugin.getConfigManager().getMessage("teleport.success-report-time"));
-                } else {
-                    Map<String, String> placeholders = new HashMap<>();
-                    placeholders.put("world", request.getTargetWorld());
-                    staff.sendMessage(plugin.getConfigManager().getMessage("teleport.world-not-found", placeholders));
-                }
-            } else {
-                staff.sendMessage(plugin.getConfigManager().getMessage("teleport.fail"));
-            }
+        executeTeleportCommands(staff, target.getName());
+        // 只标记本次跨服实时传送，便于 BedwarsRel 同步切房，不影响其他 TP 和自动跟服。
+        staff.setMetadata(DIRECT_TELEPORT, new FixedMetadataValue(plugin, true));
+        boolean teleported;
+        try {
+            teleported = staff.teleport(target.getLocation());
+        } finally {
+            staff.removeMetadata(DIRECT_TELEPORT, plugin);
         }
+        staff.sendMessage(plugin.getConfigManager().getMessage(teleported ? "teleport.success-current" : "teleport.fail"));
     }
-    
+
+    private void teleportToReportLocation(Player staff, TeleportRequest request) {
+        saveAndSetSpectatorMode(staff);
+        executeTeleportCommands(staff, request.getTargetName());
+        if (request.getTargetX() == 0 && request.getTargetY() == 0 && request.getTargetZ() == 0) {
+            staff.sendMessage(plugin.getConfigManager().getMessage("teleport.fail"));
+            return;
+        }
+        World world = Bukkit.getWorld(request.getTargetWorld());
+        if (world == null) {
+            Map<String, String> placeholders = new HashMap<>();
+            placeholders.put("world", request.getTargetWorld());
+            staff.sendMessage(plugin.getConfigManager().getMessage("teleport.world-not-found", placeholders));
+            return;
+        }
+        Location loc = new Location(world, request.getTargetX(), request.getTargetY(), request.getTargetZ());
+        staff.sendMessage(plugin.getConfigManager().getMessage(
+                staff.teleport(loc) ? "teleport.success-report-time" : "teleport.fail"));
+    }
+
     private void executeTeleportCommands(Player player, String targetPlayer) {
         // [COMMAND] op | [CMD] player | [CONSOLE]
         java.util.List<String> commands = plugin.getConfigManager().getSpecCommands();
@@ -193,17 +196,6 @@ public class TeleportManager {
                 player.performCommand(formattedCmd);
             }
         }
-    }
-
-    private void markRequestProcessed(int requestId) {
-        String sql = "UPDATE " + db.getTablePrefix() + "teleport SET processed = ? WHERE id = ?";
-        db.asyncRun(() -> {
-            try {
-                db.update(sql, true, requestId);
-            } catch (SQLException e) {
-                plugin.getLogger().severe("标记传送请求失败 -> " + e.getMessage());
-            }
-        });
     }
 
     public void cleanupExpiredRequests() {

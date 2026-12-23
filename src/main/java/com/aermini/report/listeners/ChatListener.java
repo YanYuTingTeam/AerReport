@@ -52,6 +52,10 @@ public class ChatListener implements Listener {
         final Player player = event.getPlayer();
         plugin.getPlayerDataManager().recordPlayerJoin(player.getName());
         plugin.getBungeeManager().onPlayerJoin(player);
+        // 传送独立于待处理数量提醒，进服就读取本次请求。
+        if (player.hasPermission("aerreport.staff.main")) {
+            plugin.getTeleportManager().processTeleportRequest(player);
+        }
         plugin.getReportManager().updatePlayerInfo(
                 player.getUniqueId(),
                 player.getName(),
@@ -87,7 +91,6 @@ public class ChatListener implements Listener {
                         player.spigot().sendMessage(clickableMessage);
                     }
                 });
-                plugin.getTeleportManager().checkAndProcessTeleportRequest(player.getUniqueId());
                 plugin.getVolunteerManager().checkAndRestoreFromObserverMode(player);
             }, 40L);
         } else {
