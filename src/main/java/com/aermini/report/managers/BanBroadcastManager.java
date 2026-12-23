@@ -11,9 +11,10 @@ import org.bukkit.entity.Player;
 import java.sql.SQLException;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
-/** 在抢占举报并核对身份后调用。发起服启用播报时，在线目标所在服须确认已播报或按配置跳过。 */
+/** 处罚和独立公告共用目标核对、房间选择与跨服回执。只有处罚流程持有举报处理权。 */
 public final class BanBroadcastManager {
     private final AerReport plugin;
     private final DatabaseManager db;
@@ -30,6 +31,50 @@ public final class BanBroadcastManager {
         this.db = plugin.getDatabaseManager();
         this.store = store;
         this.audience = audience;
+    }
+
+    /** 外部插件可在踢出玩家前由控制台调用。本服立即发送，不创建举报或执行命令。 */
+    public void notifyBan(String name, Consumer<String> done) {
+        if (!plugin.getConfigManager().isBanBroadcastEnabled()) {
+            done.accept("disabled");
+            return;
+        }
+        Player local = Bukkit.getPlayerExact(name);
+        if (local != null && local.isOnline()) {
+            done.accept(announce(local, name) ? "sent" : "failed");
+            return;
+        }
+        if (!db.isAvailable()) {
+            done.accept("failed");
+            return;
+        }
+        long issuedAt = System.currentTimeMillis();
+        Player carrier = Bukkit.getOnlinePlayers().stream().findFirst().orElse(null);
+        if (carrier == null) {
+            queueNotification(name, null, issuedAt, done);
+            return;
+        }
+        plugin.getPlayerDataManager().resolveOnlinePlayer(carrier, name, target -> {
+            if (target == null) done.accept("failed");
+            else queueNotification(target.getName(), target.getUuid(), issuedAt, done);
+        });
+    }
+
+    private void queueNotification(String name, UUID target, long issuedAt, Consumer<String> done) {
+        db.asyncRun(() -> {
+            try {
+                String token = store.enqueueNotify(name, target, issuedAt);
+                if (token == null) {
+                    main(() -> done.accept("failed"));
+                    return;
+                }
+                main(() -> awaitReceipt(token, issuedAt + BanNoticeStore.TTL_MS, () -> true, state ->
+                        done.accept("sent".equals(state) || "disabled".equals(state) ? state : "failed")));
+            } catch (SQLException e) {
+                warn(e);
+                main(() -> done.accept("failed"));
+            }
+        });
     }
 
     public void beforeBan(Player staff, ReportRecord record, Consumer<Boolean> done) {
@@ -53,7 +98,15 @@ public final class BanBroadcastManager {
                     return;
                 }
                 long deadline = System.currentTimeMillis() + BanNoticeStore.TTL_MS;
-                main(() -> awaitReceipt(staff, record, token, deadline, done));
+                main(() -> awaitReceipt(token, deadline, () -> plugin.getGUIManager().canManage(staff, record), state -> {
+                    if ("waiting".equals(state) && record.getDirectTarget() == null) {
+                        // 仅历史工单允许在代理确认离线后继续处罚。
+                        plugin.getPlayerDataManager().confirmOffline(staff, record.getReportedName(), offline ->
+                                done.accept(offline && Bukkit.getPlayer(id) == null));
+                    } else {
+                        done.accept("sent".equals(state));
+                    }
+                }));
             } catch (SQLException e) {
                 warn(e);
                 main(() -> done.accept(false));
@@ -69,30 +122,22 @@ public final class BanBroadcastManager {
         return audience.broadcast(player, template.replace("%player%", player.getName()));
     }
 
-    private void awaitReceipt(Player staff, ReportRecord record, String token, long deadline, Consumer<Boolean> done) {
-        boolean authorized = plugin.getGUIManager().canManage(staff, record);
+    private void awaitReceipt(String token, long deadline, BooleanSupplier allowed, Consumer<String> done) {
+        boolean authorized = allowed.getAsBoolean();
         db.asyncRun(() -> {
             try {
                 String state = store.state(token);
                 boolean expired = System.currentTimeMillis() >= deadline;
                 if (authorized && !expired && ("waiting".equals(state) || "sending".equals(state))) {
                     if (plugin.isEnabled()) Bukkit.getScheduler().runTaskLater(plugin,
-                            () -> awaitReceipt(staff, record, token, deadline, done), 4L);
+                            () -> awaitReceipt(token, deadline, allowed, done), 4L);
                     return;
                 }
                 store.remove(token);
-                main(() -> {
-                    if (authorized && "waiting".equals(state) && record.getDirectTarget() == null) {
-                        // /vt 允许处理离线历史工单。无人领取时再核对一次，在线目标不能跳过播报。
-                        plugin.getPlayerDataManager().confirmOffline(staff, record.getReportedName(), offline ->
-                                done.accept(offline && Bukkit.getPlayer(UUID.fromString(record.getReportedUuid())) == null));
-                    } else {
-                        done.accept(authorized && "sent".equals(state));
-                    }
-                });
+                main(() -> done.accept(authorized ? state : "failed"));
             } catch (SQLException e) {
                 warn(e);
-                main(() -> done.accept(false));
+                main(() -> done.accept("failed"));
             }
         });
     }
@@ -107,7 +152,12 @@ public final class BanBroadcastManager {
                 main(() -> {
                     polling = false;
                     for (Notice notice : notices) {
-                        UUID id = UUID.fromString(notice.target);
+                        UUID id;
+                        try {
+                            id = UUID.fromString(notice.target);
+                        } catch (IllegalArgumentException malformed) {
+                            continue; // 个别旧玩家记录缺少有效 UUID 时，其他公告仍应送达。
+                        }
                         Player player = Bukkit.getPlayer(id);
                         if (player != null && player.isOnline()) take(notice, id);
                     }
@@ -127,10 +177,12 @@ public final class BanBroadcastManager {
                     if (System.currentTimeMillis() >= notice.expiresAt) return;
                     Player target = Bukkit.getPlayer(id);
                     boolean moved = target == null || !target.isOnline();
-                    boolean sent = !moved && announce(target, notice.name);
+                    boolean disabled = !moved && notice.standalone && !plugin.getConfigManager().isBanBroadcastEnabled();
+                    boolean sent = !moved && !disabled && announce(target, notice.name);
                     db.asyncRun(() -> {
                         try {
                             if (moved) store.retry(notice.id);
+                            else if (disabled) store.skip(notice.id);
                             else store.finish(notice.id, sent);
                         } catch (SQLException e) {
                             warn(e);

@@ -7,7 +7,9 @@ import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 public class AerReportCommand implements CommandExecutor {
@@ -26,13 +28,16 @@ public class AerReportCommand implements CommandExecutor {
             sendHelp(sender);
             return true;
         }
-        String subCommand = args[0].toLowerCase();
+        String subCommand = args[0].toLowerCase(Locale.ROOT);
         switch (subCommand) {
             case "reload":
                 reloadConfig(sender);
                 break;
             case "info":
                 sendInfo(sender);
+                break;
+            case "notify":
+                handleNotify(sender, args);
                 break;
             case "reset":
                 handleReset(sender, args);
@@ -51,6 +56,19 @@ public class AerReportCommand implements CommandExecutor {
     private void reloadConfig(CommandSender sender) {
         plugin.getConfigManager().reloadConfigs();
         sender.sendMessage(plugin.getConfigManager().getMessage("admin.reload-success"));
+    }
+
+    private void handleNotify(CommandSender sender, String[] args) {
+        if (args.length != 2 || args[1].trim().isEmpty() || args[1].length() > 64) {
+            sender.sendMessage(plugin.getConfigManager().getMessage("admin.help-notify"));
+            return;
+        }
+        String name = args[1];
+        plugin.getBanBroadcastManager().notifyBan(name, result -> {
+            if (sender instanceof Player && !((Player) sender).isOnline()) return;
+            sender.sendMessage(plugin.getConfigManager().getMessage("admin.notify-" + result,
+                    Collections.singletonMap("player", name)));
+        });
     }
 
     private void handleReset(CommandSender sender, String[] args) {
@@ -122,6 +140,7 @@ public class AerReportCommand implements CommandExecutor {
         sender.sendMessage(plugin.getConfigManager().getMessage("admin.help-report"));
         sender.sendMessage(plugin.getConfigManager().getMessage("admin.help-reload"));
         sender.sendMessage(plugin.getConfigManager().getMessage("admin.help-info"));
+        sender.sendMessage(plugin.getConfigManager().getMessage("admin.help-notify"));
         sender.sendMessage(plugin.getConfigManager().getMessage("admin.help-reset-process"));
         sender.sendMessage(plugin.getConfigManager().getMessage("admin.help-reset-all"));
         sender.sendMessage(plugin.getConfigManager().getMessage("admin.help-fullreset"));

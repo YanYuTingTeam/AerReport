@@ -187,7 +187,7 @@ public class DatabaseManager {
             stmt.execute(createLogsTable);
             stmt.execute(createVolunteerStateTable);
             stmt.execute("CREATE TABLE IF NOT EXISTS " + tablePrefix + "ban_notices (" +
-                    "id CHAR(36) PRIMARY KEY, report_id INT NOT NULL UNIQUE, staff CHAR(36) NOT NULL, " +
+                    "id CHAR(36) PRIMARY KEY, report_id INT NULL UNIQUE, staff CHAR(36) NOT NULL, " +
                     "target CHAR(36) NOT NULL, name VARCHAR(64) NOT NULL, claim_time BIGINT NOT NULL, " +
                     "expires_at BIGINT NOT NULL, state VARCHAR(12) NOT NULL DEFAULT 'waiting', " +
                     "INDEX idx_notice_pending (state, expires_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
@@ -196,6 +196,13 @@ public class DatabaseManager {
                     "uuid VARCHAR(36) PRIMARY KEY, disconnected_at BIGINT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
             ensureReportColumn(stmt, "auto_follow", "BOOLEAN NOT NULL DEFAULT FALSE");
             ensureReportColumn(stmt, "processing_since", "BIGINT");
+            // 独立播报没有工单。保留工单唯一索引，允许多个独立请求同时使用 NULL。
+            try (ResultSet column = stmt.executeQuery("SHOW COLUMNS FROM " + tablePrefix +
+                    "ban_notices WHERE Field='report_id'")) {
+                if (column.next() && "NO".equalsIgnoreCase(column.getString("Null"))) {
+                    stmt.execute("ALTER TABLE " + tablePrefix + "ban_notices MODIFY COLUMN report_id INT NULL");
+                }
+            }
             try {
                 stmt.execute("ALTER TABLE " + tablePrefix + "reports " +
                         "MODIFY COLUMN status ENUM('pending','processing','processed','fake','unbanned') DEFAULT 'pending'");
