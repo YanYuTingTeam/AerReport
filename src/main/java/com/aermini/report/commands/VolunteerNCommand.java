@@ -27,11 +27,14 @@ public class VolunteerNCommand implements CommandExecutor {
             sender.sendMessage(plugin.getConfigManager().getMessage("common.no-permission"));
             return true;
         }
-        if (args.length == 0) {
-            guiManager.openPunishSelectGUI(player, 1);
-        } else {
-            guiManager.openDirectPunishment(player, args[0]);
+        // 旧版 Bukkit 按单个空格拆分命令，连续空格会产生空参数。
+        for (String arg : args) {
+            String name = arg.trim();
+            if (name.isEmpty()) continue;
+            guiManager.openDirectPunishment(player, name);
+            return true;
         }
+        guiManager.openPunishSelectGUI(player, 1);
         return true;
     }
 }
