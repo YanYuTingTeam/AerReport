@@ -15,6 +15,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
@@ -85,6 +86,15 @@ public class GUIListener implements Listener {
         if (isAerReportGUI(title)) event.setCancelled(false);
     }
 
+    @EventHandler
+    public void onInventoryClose(InventoryCloseEvent event) {
+        if (!(event.getPlayer() instanceof Player)) return;
+        Player player = (Player) event.getPlayer();
+        if (guiManager.closeDirectMenu(player, event.getInventory())) {
+            selectedReasons.remove(player.getUniqueId());
+        }
+    }
+
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onInventoryClick(InventoryClickEvent event) {
         if (!(event.getWhoClicked() instanceof Player)) return;
@@ -153,7 +163,7 @@ public class GUIListener implements Listener {
             if (meta != null && meta.getDisplayName() != null) {
                 String displayName = ChatColor.stripColor(meta.getDisplayName());
                 if (displayName != null && !displayName.isEmpty()) {
-                    guiManager.openReportReasonGUI(player, displayName);
+                    guiManager.selectReportMenuTarget(player, displayName);
                 }
             }
         }
@@ -536,6 +546,8 @@ public class GUIListener implements Listener {
             return;
         }
         selectedReasons.remove(player.getUniqueId());
+        // 确认按钮主动关窗，后续由在线复核和处罚流程决定结果。
+        guiManager.detachDirectMenu(player.getUniqueId());
         player.closeInventory();
         ReportTarget direct = record.getDirectTarget();
         if (direct == null) {
@@ -758,6 +770,7 @@ public class GUIListener implements Listener {
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
         selectedReasons.remove(event.getPlayer().getUniqueId());
+        guiManager.detachDirectMenu(event.getPlayer().getUniqueId());
     }
     private void handleFullResetConfirmClick(Player player, ItemStack item, int rawSlot) {
         if (rawSlot == 14 || rawSlot == 15 || rawSlot == 24) {

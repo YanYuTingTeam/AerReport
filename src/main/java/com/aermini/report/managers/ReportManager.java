@@ -24,9 +24,17 @@ import com.aermini.report.utils.RedisKeys;
 import redis.clients.jedis.params.SetParams;
 
 public class ReportManager {
+    private static final String DIRECT_CLOSED = "vtn_closed";
+    private static final String DIRECT_CLOSED_NAME = "关闭面板，未执行处罚";
+    private static final String REPORT_COLUMNS =
+            "(server, reporter, reporter_name, reported, reported_name, reason_id, reason_name, " +
+            "report_type, report_time, server_x, server_y, server_z, server_world, " +
+            "reported_x, reported_y, reported_z, reported_world, chat_messages, status";
+    private static final String REPORT_VALUES = " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ";
 
     private final AerReport plugin;
     private final DatabaseManager db;
+    private final BedwarsReportFilter bedwars;
     private final java.util.concurrent.ConcurrentHashMap<UUID, Long> cooldowns;
     private final java.util.concurrent.ConcurrentHashMap<UUID, Integer> playerPages; // vt页码
     private final java.util.concurrent.ConcurrentHashMap<UUID, Integer> staffPages; // vtn页码
@@ -35,6 +43,7 @@ public class ReportManager {
     public ReportManager(AerReport plugin) {
         this.plugin = plugin;
         this.db = plugin.getDatabaseManager();
+        this.bedwars = new BedwarsReportFilter(plugin);
         this.cooldowns = new java.util.concurrent.ConcurrentHashMap<>();
         this.playerPages = new java.util.concurrent.ConcurrentHashMap<>();
         this.staffPages = new java.util.concurrent.ConcurrentHashMap<>();
@@ -56,6 +65,10 @@ public class ReportManager {
             if (isReportTargetVisible(viewer, target)) targets.add(target);
         }
         return targets;
+    }
+
+    public List<Player> getReportMenuTargets(Player viewer) {
+        return bedwars.filter(viewer, getVisibleReportTargets(viewer));
     }
 
     public Player findVisibleReportTarget(Player viewer, String name) {
@@ -145,11 +158,8 @@ public class ReportManager {
         ReportTarget target = submission.getTarget();
         ReportSubmission.Position reporter = submission.getReporterPosition();
         ReportSubmission.Position reported = submission.getReportedPosition();
-        String sql = "INSERT INTO " + db.getTablePrefix() + "reports " +
-                "(server, reporter, reporter_name, reported, reported_name, reason_id, reason_name, " +
-                "report_type, report_time, server_x, server_y, server_z, server_world, " +
-                "reported_x, reported_y, reported_z, reported_world, chat_messages, status) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')";
+        String sql = "INSERT INTO " + db.getTablePrefix() + "reports " + REPORT_COLUMNS + ")" +
+                REPORT_VALUES + "'pending')";
         try {
             return db.insertAndGetId(sql, target.getServer(), submission.getReporterUuid().toString(),
                     submission.getReporterName(), target.getUuid().toString(), target.getName(),
@@ -163,12 +173,56 @@ public class ReportManager {
         }
     }
 
+    /** 关闭 /vtn 只记录本次未处罚的操作，不抢占、合并或处理玩家提交的举报。 */
+    public void closeDirectReport(ReportRecord record, String staffUuid, String staffName) {
+        if (record.getDirectTarget() == null || !"volunteer".equals(record.getReasonId())
+                || !"other".equals(record.getReportType())) return;
+        long closedAt = System.currentTimeMillis();
+        db.asyncRun(() -> {
+            String table = db.getTablePrefix() + "reports";
+            int id = record.getId();
+            try {
+                if (id == 0) {
+                    // 预览还没有数据库记录，直接写入最终状态，不产生中间的 pending。
+                    String sql = "INSERT INTO " + table + " " + REPORT_COLUMNS +
+                            ", processed_by, processed_by_name, processed_time, processed_reason_id, processed_reason_name)" +
+                            REPORT_VALUES + "'processed', ?, ?, ?, ?, ?)";
+                    id = db.insertAndGetId(sql, record.getServer(), record.getReporterUuid(), record.getReporterName(),
+                            record.getReportedUuid(), record.getReportedName(), record.getReasonId(), record.getReasonName(),
+                            record.getReportType(), record.getReportTime(), record.getServerX(), record.getServerY(),
+                            record.getServerZ(), record.getServerWorld(), record.getReportedX(), record.getReportedY(),
+                            record.getReportedZ(), record.getReportedWorld(), record.getChatMessages(),
+                            staffUuid, staffName, closedAt, DIRECT_CLOSED, DIRECT_CLOSED_NAME);
+                } else {
+                    // 旧版可能已留下直接处罚工单。只更新当前这一条，保护已被其他人接管的记录。
+                    String sql = "UPDATE " + table + " SET status = 'processed', processed_by = ?, " +
+                            "processed_by_name = ?, processed_time = ?, processed_reason_id = ?, processed_reason_name = ? " +
+                            "WHERE id = ? AND reported = ? AND reason_id = 'volunteer' AND report_type = 'other' " +
+                            "AND status = 'pending' AND processing_by IS NULL AND ban_id IS NULL AND linked_report_id IS NULL";
+                    if (db.update(sql, staffUuid, staffName, closedAt, DIRECT_CLOSED, DIRECT_CLOSED_NAME,
+                            id, record.getReportedUuid()) != 1) return;
+                }
+                if (id > 0) logAction(id, staffUuid, staffName, "close", record.getReporterUuid(),
+                        record.getReportedUuid(), DIRECT_CLOSED, null);
+            } catch (SQLException e) {
+                plugin.getLogger().warning("记录直接处罚菜单关闭失败 -> " + e.getMessage());
+            }
+        });
+    }
+
+    // 没有执行处罚的关窗记录仅供审计，不计入被举报次数，也不重新转成待处理举报。
+    private static String excludeDirectClose(String prefix) {
+        return " AND COALESCE(" + prefix + "processed_reason_id, '') <> '" + DIRECT_CLOSED + "'";
+    }
+
     // 用子查询一次带出两个计数, 不再每条记录多查2次
     private String withCountSql(String where) {
         String t = db.getTablePrefix() + "reports";
         return "SELECT r.*, " +
-                "(SELECT COUNT(*) FROM " + t + " r2 WHERE r2.reported = r.reported AND r2.report_time <= r.report_time AND r2.status != 'fake') AS beforeCount, " +
-                "(SELECT COUNT(*) FROM " + t + " r3 WHERE r3.reported = r.reported AND r3.status != 'fake') AS allCount " +
+                "(SELECT COUNT(*) FROM " + t + " r2 WHERE r2.reported = r.reported AND r2.report_time <= r.report_time " +
+                "AND r2.status != 'fake'" + excludeDirectClose("r2.") + ") AS beforeCount, " +
+                "(SELECT COUNT(*) FROM " + t + " r3 WHERE r3.reported = r.reported AND r3.status != 'fake'" +
+                excludeDirectClose("r3.") + ") AS allCount " +
                 "FROM " + t + " r " + where;
     }
 
@@ -337,7 +391,7 @@ public class ReportManager {
 
     public int getReportedCountBeforeTime(String reportedUuid, long beforeTime) {
         String sql = "SELECT COUNT(*) FROM " + db.getTablePrefix() + "reports " +
-                "WHERE reported = ? AND report_time <= ? AND status != 'fake'";
+                "WHERE reported = ? AND report_time <= ? AND status != 'fake'" + excludeDirectClose("");
         try (Connection conn = db.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, reportedUuid);
@@ -355,7 +409,7 @@ public class ReportManager {
 
     public int getTotalReportedCount(String reportedUuid) {
         String sql = "SELECT COUNT(*) FROM " + db.getTablePrefix() + "reports " +
-                "WHERE reported = ? AND status != 'fake'";
+                "WHERE reported = ? AND status != 'fake'" + excludeDirectClose("");
         try (Connection conn = db.getConnection();
              PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, reportedUuid);
@@ -465,7 +519,7 @@ public class ReportManager {
                 "processed_by = NULL, processed_by_name = NULL, processed_time = NULL " +
                 "WHERE reported = ? AND (report_type = ? OR (reason_id = 'volunteer' AND report_type = 'other')) " +
                 "AND processed_by = ? AND status = 'processed' " +
-                "AND processed_time = ? AND ban_id IS NULL";
+                "AND processed_time = ? AND ban_id IS NULL" + excludeDirectClose("");
         db.asyncRun(() -> {
             ReportRecord record = getReport(reportId);
             if (record == null) return;
@@ -651,7 +705,7 @@ public class ReportManager {
 
     private void linkGroupReports(String reportedUuid, String reportType, int reportId, long processTime) {
         String sql = "UPDATE " + db.getTablePrefix() + "reports SET linked_report_id = ? " +
-                "WHERE reported = ? AND report_type = ? AND id != ? AND processed_time = ?";
+                "WHERE reported = ? AND report_type = ? AND id != ? AND processed_time = ?" + excludeDirectClose("");
         try {
             db.update(sql, reportId, reportedUuid, reportType, reportId, processTime);
         } catch (SQLException e) {
@@ -665,7 +719,7 @@ public class ReportManager {
                                   String reasonId, String reasonName, String banId) {
         String sql = "UPDATE " + db.getTablePrefix() + "reports SET linked_report_id = ? " +
                 "WHERE reported = ? AND (report_type = ? OR (reason_id = 'volunteer' AND report_type = 'other')) " +
-                "AND id != ? AND status = 'processed' AND processed_by = ? AND processed_time = ?";
+                "AND id != ? AND status = 'processed' AND processed_by = ? AND processed_time = ?" + excludeDirectClose("");
         try {
             db.update(sql, reportId, reportedUuid, reportType, reportId, staffUuid, processTime);
         } catch (SQLException e) {
@@ -777,7 +831,7 @@ public class ReportManager {
         String sql = "UPDATE " + db.getTablePrefix() + "reports SET status = 'pending', " +
                 "processing_by = NULL, processing_time = NULL, processed_by = NULL, processed_by_name = NULL, " +
                 "processed_time = NULL, processed_reason_id = NULL, processed_reason_name = NULL, " +
-                "ban_id = NULL, linked_report_id = NULL WHERE ban_id IS NULL";
+                "ban_id = NULL, linked_report_id = NULL WHERE ban_id IS NULL" + excludeDirectClose("");
         try {
             return db.update(sql);
         } catch (SQLException e) {

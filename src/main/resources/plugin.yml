@@ -33,5 +33,6 @@ permissions:
     default: op
 
 softdepend:
+  - BedwarsRel
   - BungeeCord
   - VexView

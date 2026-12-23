@@ -32,6 +32,7 @@ public class GUIManager {
     private final ReportManager reportManager;
     private final ReportTargetResolver resolver;
     private final java.util.Map<UUID, ReportTarget> selectedPlayers = new java.util.HashMap<>();
+    private final java.util.Map<UUID, Inventory> directMenus = new java.util.HashMap<>();
     // 面板渲染时缓存当页记录, 点击时不用再查库
     private final java.util.concurrent.ConcurrentHashMap<java.util.UUID, java.util.Map<Integer, ReportRecord>> panelCache = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.ConcurrentHashMap<String, String> playerServerCache = new java.util.concurrent.ConcurrentHashMap<>();
@@ -108,7 +109,7 @@ public class GUIManager {
         if (menuConfig == null) return;
         String title = menuConfig.getTitle();
         Inventory inv = Bukkit.createInventory(null, menuConfig.getSlot(), title);
-        List<Player> onlinePlayers = reportManager.getVisibleReportTargets(player);
+        List<Player> onlinePlayers = reportManager.getReportMenuTargets(player);
         List<Integer> slots = menuConfig.getSlots("player");
         int pageSize = slots.size();
         int totalPages = pageSize == 0 ? 1 : Math.max(1, (onlinePlayers.size() + pageSize - 1) / pageSize);
@@ -172,6 +173,17 @@ public class GUIManager {
                 viewer.closeInventory();
             }
         }
+    }
+
+    public void selectReportMenuTarget(Player player, String name) {
+        // 打开列表后目标可能已淘汰或转到其他对局。过期头像只刷新列表。
+        for (Player target : reportManager.getReportMenuTargets(player)) {
+            if (target.getName().equalsIgnoreCase(name)) {
+                openReportReasonGUI(player, target.getName());
+                return;
+            }
+        }
+        openReportsGUI(player, reportManager.getPlayerPage(player.getUniqueId()));
     }
 
     public void openReportReasonGUI(Player player, String name) {
@@ -451,6 +463,32 @@ public class GUIManager {
         }, 60L);
     }
 
+    // Bukkit 切换菜单时会同步关闭旧窗口。仅在同一工单的处罚页和确认页之间切换时忽略旧窗口。
+    private boolean openAdminInventory(Player player, ReportRecord record, Inventory inventory) {
+        UUID viewer = player.getUniqueId();
+        if (reportManager.getSelectedReport(viewer) == record) directMenus.remove(viewer);
+        InventoryView opened = player.openInventory(inventory);
+        if (opened == null) return false;
+        reportManager.setSelectedReport(viewer, record);
+        if (record.getDirectTarget() != null) directMenus.put(viewer, opened.getTopInventory());
+        return true;
+    }
+
+    public boolean closeDirectMenu(Player player, Inventory inventory) {
+        UUID viewer = player.getUniqueId();
+        if (!directMenus.remove(viewer, inventory)) return false;
+        ReportRecord record = reportManager.getSelectedReport(viewer);
+        reportManager.removeSelectedReport(viewer);
+        if (record != null && record.getDirectTarget() != null) {
+            reportManager.closeDirectReport(record, viewer.toString(), player.getName());
+        }
+        return true;
+    }
+
+    public void detachDirectMenu(UUID viewer) {
+        directMenus.remove(viewer);
+    }
+
     // 面板缓存命中时主线程直接开, 玩家信息异步查完再刷新已配置的物品
     public void openAdminGUINow(Player player, ReportRecord record) {
         if (!canManage(player, record)) return;
@@ -461,9 +499,8 @@ public class GUIManager {
         String server = direct == null ? "查询中" : direct.getServer();
         String status = direct == null ? "查询中" : buildOnlineStatus(direct.getName(), server);
         Inventory inv = buildAdminInv(menuConfig, record, "..", "查询中", status, "查询中", server);
-        reportManager.setSelectedReport(player.getUniqueId(), record);
+        if (!openAdminInventory(player, record, inv)) return;
         if (direct != null) putCachedPlayerServer(record.getReportedUuid(), server);
-        player.openInventory(inv);
         plugin.getDatabaseManager().asyncRun(() -> {
             // 补充合并信息后回填 player 物品(显示合并组举报人/理由/数量)
             if (record.getId() > 0) reportManager.fillMergedInfo(record);
@@ -638,7 +675,7 @@ public class GUIManager {
         }
         Bukkit.getScheduler().runTask(plugin, () -> {
             if (canManage(player, record) && reportManager.getSelectedReport(player.getUniqueId()) == record) {
-                player.openInventory(inv);
+                openAdminInventory(player, record, inv);
             }
         });
     }
