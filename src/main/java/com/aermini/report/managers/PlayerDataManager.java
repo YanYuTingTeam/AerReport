@@ -73,6 +73,10 @@ public class PlayerDataManager {
 
                         if (RESOLVE.equals(stringField(resp, "event"))) {
                             onMain(() -> receiveLookup(player, resp));
+                        } else if ("reportTargetMoved".equals(stringField(resp, "event"))) {
+                            String watch = stringField(resp, "watchId");
+                            String target = stringField(resp, "uuid");
+                            onMain(() -> plugin.getTrackingManager().moved(player, watch, target));
                         } else if (resp.has("uuid") && resp.has("server") && resp.get("server").isJsonObject()) {
                             String uuidStr = resp.get("uuid").getAsString();
                             UUID uuid = UUID.fromString(uuidStr);
@@ -96,6 +100,18 @@ public class PlayerDataManager {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         new DataOutputStream(bytes).writeUTF(request.toString());
         sender.sendPluginMessage(plugin, CHANNEL, bytes.toByteArray());
+    }
+
+    public void watchTarget(Player staff, String watchId, String targetUuid) {
+        JsonObject request = new JsonObject();
+        request.addProperty("event", targetUuid == null ? "unwatchReportTarget" : "watchReportTarget");
+        request.addProperty("watchId", watchId);
+        if (targetUuid != null) request.addProperty("uuid", targetUuid);
+        try {
+            send(staff, request);
+        } catch (IOException | RuntimeException e) {
+            plugin.getLogger().warning("发送举报追踪订阅失败 -> " + e.getMessage());
+        }
     }
 
     public void resolveOnlinePlayer(Player requester, String name, Consumer<ReportTarget> callback) {

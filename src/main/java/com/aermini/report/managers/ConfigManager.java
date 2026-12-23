@@ -12,13 +12,17 @@ import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public class ConfigManager {
     private final AerReport plugin;
     private FileConfiguration config;
+    private MenuConfig trackingMenu;
     private FileConfiguration messageConfig;
     private File configFile;
     private File messageFile;
@@ -42,10 +46,22 @@ public class ConfigManager {
         if (configFile == null) configFile=new File(plugin.getDataFolder(), "config.yml");
         if (!configFile.exists()) plugin.saveResource("config.yml", false);
         config=YamlConfiguration.loadConfiguration(configFile);
+        trackingMenu = null;
 
         if (plugin.getResource("config.yml") != null) {
             Reader defConfigStream = new InputStreamReader(plugin.getResource("config.yml"), StandardCharsets.UTF_8);
             YamlConfiguration defConfig = YamlConfiguration.loadConfiguration(defConfigStream);
+            // 设置 Bukkit 默认值前读取磁盘上的布局，避免默认处罚按钮覆盖旧版自定义槽位。
+            ConfigurationSection admin = config.getConfigurationSection("menu.admin");
+            ConfigurationSection tracked = config.getConfigurationSection("menu.admin_track");
+            trackingMenu = MenuConfig.tracking(tracked != null ? tracked : admin,
+                    defConfig.getConfigurationSection("menu.admin_track"));
+            if (admin != null) {
+                ConfigurationSection defaults = defConfig.getConfigurationSection("menu.admin");
+                for (String key : defaults.getKeys(false)) {
+                    if (defaults.isConfigurationSection(key) && !admin.contains(key)) defaults.set(key, null);
+                }
+            }
             config.setDefaults(defConfig);
         }
         cooldown = config.getLong("config.cooldown", 3000);
@@ -153,6 +169,7 @@ public class ConfigManager {
     }
 
     public MenuConfig getMenuConfig(String menuName) {
+        if ("admin_track".equals(menuName) && trackingMenu != null) return trackingMenu;
         ConfigurationSection section = config.getConfigurationSection("menu." + menuName);
         if (section == null) return null;
         return new MenuConfig(section);
@@ -188,6 +205,58 @@ public class ConfigManager {
 
         public MenuConfig(ConfigurationSection section) {
             this.section = section;
+        }
+
+        // 旧版 SnakeYAML 会把未加引号的 on/off 读作 true/false。
+        public String trackKey(boolean enabled) {
+            String key = enabled ? "track.on" : "track.off";
+            String alias = "track." + enabled;
+            return !section.isConfigurationSection(key) && section.isConfigurationSection(alias) ? alias : key;
+        }
+
+        static MenuConfig tracking(ConfigurationSection layout, ConfigurationSection defaults) {
+            if (layout == null) return new MenuConfig(defaults);
+            // 独立副本只在运行时补齐追踪按钮，不修改普通处罚菜单和用户文件。
+            YamlConfiguration copy = new YamlConfiguration();
+            layout.getValues(true).forEach((key, value) -> {
+                if (!(value instanceof ConfigurationSection)) copy.set(key, value);
+            });
+            if (!copy.contains("slot")) copy.set("slot", defaults.getInt("slot"));
+            if (!copy.contains("title")) copy.set("title", defaults.getString("title"));
+            MenuConfig menu = new MenuConfig(copy);
+            Set<Integer> occupied = new HashSet<>();
+            for (String key : copy.getKeys(false)) {
+                if (!key.equals("track") && !key.equals("release") && !key.equals("volun_on") && !key.equals("volun_off")) {
+                    occupied.addAll(menu.getSlots(key));
+                }
+            }
+            menu.addButtons(defaults, occupied, "release");
+            menu.addButtons(defaults, occupied, menu.trackKey(true), menu.trackKey(false));
+            menu.addButtons(defaults, occupied, "volun_on", "volun_off");
+            return menu;
+        }
+
+        // 同一开关的两种状态允许共用槽位，其他按钮（包括自定义处罚理由）必须避让。
+        private void addButtons(ConfigurationSection defaults, Set<Integer> occupied, String... keys) {
+            Set<Integer> assigned = new HashSet<>();
+            for (String key : keys) {
+                String standard = key.replace("track.true", "track.on").replace("track.false", "track.off");
+                ConfigurationSection button = defaults.getConfigurationSection(standard);
+                button.getValues(false).forEach((field, value) -> {
+                    String path = key + "." + field;
+                    if (!section.contains(path)) section.set(path, value);
+                });
+                List<Integer> slots = getSlots(key);
+                int slot = slots.isEmpty() ? -1 : slots.get(0);
+                if (slot < 0 || slot >= getSlot() || occupied.contains(slot)) {
+                    slot = 0;
+                    while (slot < getSlot() && occupied.contains(slot)) slot++;
+                    if (slot == getSlot() && slot < 54) section.set("slot", slot + 9);
+                }
+                if (slot < getSlot()) assigned.add(slot);
+                section.set(key + ".slot", slot < getSlot() ? Collections.singletonList(slot) : Collections.emptyList());
+            }
+            occupied.addAll(assigned);
         }
 
         public int getSlot() {
@@ -257,6 +326,7 @@ public class ConfigManager {
             Object itemObj = section.get(itemName + ".item");
             if (itemObj == null) return null;
             if (itemObj instanceof String) {
+                if (itemName.startsWith("track.") && "DRY".equalsIgnoreCase((String) itemObj)) return "351";
                 return (String) itemObj;
             } else if (itemObj instanceof ConfigurationSection) {
                 return section.getString(itemName + ".item.normal", "DIAMOND");

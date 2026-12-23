@@ -30,6 +30,7 @@ public class ReportRecord {
     private String status;
     private String processingBy;
     private long processingTime;
+    private boolean autoFollow;
     private String processedBy;
     private String processedByName;
     private long processedTime;
@@ -47,7 +48,7 @@ public class ReportRecord {
 
     public ReportRecord() {}
 
-    /** 仅供 /vtn 预览。确认前不创建未处理工单。 */
+    /** 仅供 /vtn 预览。选择处罚前不创建未处理工单。 */
     public static ReportRecord directPreview(ReportSubmission submission, String messages) {
         ReportRecord record = new ReportRecord();
         ReportTarget target = submission.getTarget();
@@ -103,6 +104,7 @@ public class ReportRecord {
         record.setChatMessages(rs.getString("chat_messages"));
         record.setStatus(rs.getString("status"));
         record.setProcessingBy(rs.getString("processing_by"));
+        record.autoFollow = rs.getBoolean("auto_follow");
         
         try {
             record.setProcessingTime(rs.getLong("processing_time"));
@@ -164,6 +166,10 @@ public class ReportRecord {
         }
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
         return sdf.format(new Date(processedTime));
+    }
+
+    public boolean isAutoFollow() {
+        return autoFollow;
     }
 
     public boolean isProcessing() {

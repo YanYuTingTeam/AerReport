@@ -96,6 +96,9 @@ menu:
       item:
         normal: DIAMOND # 空闲中
         working: REDSTONE # 处理中
+      hint:
+        normal: '&e左键处理 &7| &b右键追踪'
+        working: '&c处理中，暂不可操作'
       name: "&c举报记录&f{reportID}&c号"
       lore:
         - '&a服务器:&f{server}'
@@ -115,6 +118,10 @@ menu:
       name: "&c&l封禁处理面板"
       lore:
         - '&c请严格遵守《〈烟雨庭〉志愿者守则》, 合理合规做出正确的判决, 维护烟雨庭的游戏环境与安全！'
+        - ''
+        - '&f志愿者在处理举报时必须严格遵守&e《〈烟雨庭〉志愿者守则》'
+        - '&f任何&e不合规的处罚将可能导致你面临&c撤职&f风险, 请&c&l慎重裁定&r&f!'
+        - '&f你的每一次操作&e&l都会被记录到数据库&r&f!'
     prev:
       slot: [7]
       item: ARROW
@@ -264,37 +271,11 @@ menu:
   admin:
     slot: 27
     title: '处罚玩家 {reported}'
-    #player:
-    #  slot: [4]
-    #  item: DIAMOND
-    #  name: "&c举报记录&f{reportID}&c号"
-    #  lore:
-    #    - '&a服务器:&f{server}'
-    #    - '&a举报人:&f{player}'
-    #    - '&a被举报人:&f{reported}'
-    #    - '&a被举报次数:&f{reportCount}'
-    #    - '&a理由:&5{reason}'
-    #    - '&a举报时间:&f{reportTime}'
-    #    - '&a举报类型:&f{reportType}'
-    #    - '&a违规言论:&f{reportChat}'
-    #close:
-    #  slot: [8]
-    #  item: STAINED_GLASS_PANE
-    #  data: 14
-    #  name: '&c关闭'
-    #exit:
-    #  slot: [8]
-    #  item: STAINED_GLASS_PANE
-    #  data: 14
-    #  name: '&f取消处理'
-    #  lore:
-    #    - '&e点击取消处理此举报'
-    #    - '&e不执行任何操作'
     teleport:
       slot: [13]
       item: NETHER_STAR
       name: '&b传送至玩家处'
-      lore: 
+      lore:
         - '&f '
     ban365:
       slot: [16]
@@ -308,92 +289,75 @@ menu:
       name: '&b封禁玩家3650天'
       lore:
       - '&f '
-    #reasons:
-    #  slot: [10,11,12,13,14,15,16,17,20,21,22,23,24]
-    #report_player:
-    #  slot: [29]
-    #  item: _PLAYERHEAD
-    #  name: '&f举报者: &a&l{player}'
-    #  lore:
-    #    - '&a举报处于服务器:&f{r_server}'
-    #    - '&a当前处于服务器:&f{r_current_server}'
-    #    - '&a举报次数:&f{r_reportCount}'
-    #    - '&a状态:&f{r_online}'
-    #    - ''
-    #    - '&e左键传送到举报时位置'
-    #    - '&e右键传送到现在位置'
-    #reported_player:
-    #  slot: [33]
-    #  item: _PLAYERHEAD
-    #  name: '&f被举报者: &a&l{reported}'
-    #  lore:
-    #    - '&a举报处于服务器:&f{server}'
-    #    - '&a当前处于服务器:&f{current_server}'
-    #    - '&a被举报次数:&f{reportCount}'
-    #    - '&a被举报总次数:&f{reportCounts}'
-    #    - '&a状态:&f{online}'
-    #    - ''
-    #    - '&e左键传送到举报时位置'
-    #    - '&e右键传送到现在位置'
     cancel:
       slot: [26]
       item: STAINED_GLASS_PANE
       data: 14
       name: '&f判定为&c&l虚假举报'
-  #admin_cancels:
-  #  slot: 27
-  #  title: '{reported} 还存在其他被举报, 是否一并判定为&c&l虚假举报'
-  #  player:
-  #    slot: [4]
-  #    item: _PLAYERHEAD
-  #    name: '&a{reported}'
-  #    lore: 
-  #      - '&6请进行处罚操作'
-  #  confirm:
-  #    slot: [12]
-  #    item: WOOL
-  #    data: 5
-  #    name: '&a&l确定'
-  #  cancel:
-  #    slot: [14]
-  #    item: WOOL
-  #    data: 14
-  #    name: '&c&l取消'
-  #  warning:
-  #    slot: [22]
-  #    item: NETHER_STAR
-  #    name: '&c&l请注意!'
-  #    lore: 
-  #      - '&f志愿者在处理举报时必须严格遵守&e《〈烟雨庭〉志愿者守则》'
-  #      - '&f任何&e不合规的处罚将可能导致你面临&c撤职&f风险, 请&c&l慎重裁定&r&f!'
-  #      - '&f你的每一次操作&e&l都会被记录到数据库&r&f!'
-  admin_confirm:
+  admin_track:
     slot: 27
-    title: '是否确定 处罚 {reported}'
-    player:
-      slot: [4]
-      item: DIAMOND
-      name: '&a{reported}'
-      lore: 
-        - '&6请进行处罚操作'
-    confirm:
-      slot: [12]
-      item: WOOL
-      data: 5
-      name: '&a&l确定'
-    cancel:
-      slot: [14]
-      item: WOOL
-      data: 14
-      name: '&c&l取消'
-    warning:
-      slot: [22]
+    title: '处罚玩家 {reported}'
+    teleport:
+      slot: [13]
       item: NETHER_STAR
-      name: '&c&l请注意!'
-      lore: 
-        - '&f志愿者在处理举报时必须严格遵守&e《〈烟雨庭〉志愿者守则》'
-        - '&f任何&e不合规的处罚将可能导致你面临&c撤职&f风险, 请&c&l慎重裁定&r&f!'
-        - '&f你的每一次操作&e&l都会被记录到数据库&r&f!'
+      name: '&b传送至玩家处'
+      lore:
+        - '&f '
+    volun_on:
+      slot: [7]
+      item: STAINED_GLASS_PANE
+      data: 5
+      name: "&a进入巡查模式"
+      lore:
+       - '&f '
+    volun_off:
+      slot: [7]
+      item: STAINED_GLASS_PANE
+      data: 14
+      name: "&c退出巡查模式"
+      lore:
+       - '&f '
+    release:
+      slot: [8]
+      item: BARRIER
+      name: '&e取消追踪'
+      lore:
+        - '&7停止自动跟随，将举报退回待处理列表'
+        - '&7关闭面板会保留追踪，可用 &f/vt &7继续处理'
+    track:
+      'on':
+        slot: [22]
+        item: 351
+        data: 10
+        name: '&e自动跟踪玩家: &a开'
+        lore:
+          - '&f被举报人转服时，你会自动跟随至同一子服'
+          - '&e点击关闭自动跟踪，保留举报追踪'
+      'off':
+        slot: [22]
+        item: 351
+        data: 8
+        name: '&e自动跟踪玩家: &c关'
+        lore:
+          - '&f开启后，会自动跟随被举报人传送到他当前所在的子服'
+          - '&e请先进入巡查模式，再点击开启'
+    ban365:
+      slot: [16]
+      item: MOB_SPAWNER
+      name: '&b封禁玩家365天'
+      lore:
+      - '&f '
+    ban3650:
+      slot: [10]
+      item: MOB_SPAWNER
+      name: '&b封禁玩家3650天'
+      lore:
+      - '&f '
+    cancel:
+      slot: [26]
+      item: STAINED_GLASS_PANE
+      data: 14
+      name: '&f判定为&c&l虚假举报'
 
 reasons:
   fly:

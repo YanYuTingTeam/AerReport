@@ -318,33 +318,6 @@ menu:
         - '&f志愿者在处理举报时必须严格遵守&e《〈烟雨庭〉志愿者守则》'
         - '&f任何&e不合规的处罚将可能导致你面临&c撤职&f风险, 请&c&l慎重裁定&r&f!'
         - '&f你的每一次操作&e&l都会被记录到数据库&r&f!'
-  admin_confirm:
-    slot: 27
-    title: '是否确定 处罚 {reported} 理由 {reason}'
-    player:
-      slot: [4]
-      item: _PLAYERHEAD
-      name: '&a{reported}'
-      lore: 
-        - '&6请进行处罚操作'
-    confirm:
-      slot: [12]
-      item: WOOL
-      data: 5
-      name: '&a&l确定'
-    cancel:
-      slot: [14]
-      item: WOOL
-      data: 14
-      name: '&c&l取消'
-    warning:
-      slot: [22]
-      item: NETHER_STAR
-      name: '&c&l请注意!'
-      lore: 
-        - '&f志愿者在处理举报时必须严格遵守&e《〈烟雨庭〉志愿者守则》'
-        - '&f任何&e不合规的处罚将可能导致你面临&c撤职&f风险, 请&c&l慎重裁定&r&f!'
-        - '&f你的每一次操作&e&l都会被记录到数据库&r&f!'
 
 reasons:
   fly:

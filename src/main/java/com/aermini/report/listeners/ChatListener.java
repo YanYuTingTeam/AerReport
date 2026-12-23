@@ -86,6 +86,7 @@ public class ChatListener implements Listener {
                 }
             });
 
+            plugin.getTrackingManager().restore(player, false);
             plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
                 plugin.getDatabaseManager().asyncRun(() -> {
                     int pending = plugin.getReportManager().getPendingReportCount();
@@ -147,6 +148,8 @@ public class ChatListener implements Listener {
         if (plugin.getVolunteerManager().isPatrolling(uuid)) {
             event.setQuitMessage(null);
         }
+        plugin.getTrackingManager().forget(player);
+        plugin.getTrackingManager().targetLeft(uuid);
         plugin.getVolunteerManager().handleQuit(player);
         plugin.getPlayerDataManager().clearPlayerJoinTime(player.getName());
         plugin.getReportManager().updatePlayerInfo(

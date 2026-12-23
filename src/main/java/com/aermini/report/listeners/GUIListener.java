@@ -4,7 +4,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.BooleanSupplier;
 
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
@@ -45,7 +44,6 @@ public class GUIListener implements Listener {
     private final GUIManager guiManager;
     private final ReportManager reportManager;
     private final ConfigManager configManager;
-    private final java.util.concurrent.ConcurrentHashMap<UUID, String> selectedReasons = new java.util.concurrent.ConcurrentHashMap<>();
 
     public GUIListener(AerReport plugin) {
         this.plugin = plugin;
@@ -74,7 +72,6 @@ public class GUIListener implements Listener {
         if (panelConfig != null && title.equals(panelConfig.getTitle())) return true;
         if (title.equals("选择玩家处罚")) return true;
         if (title.startsWith("处罚玩家 ")) return true;
-        if (title.startsWith("是否确定 处罚 ")) return true;
         if (title.equals("§c§l确认完全重置数据")) return true;
         return false;
     }
@@ -90,9 +87,8 @@ public class GUIListener implements Listener {
     public void onInventoryClose(InventoryCloseEvent event) {
         if (!(event.getPlayer() instanceof Player)) return;
         Player player = (Player) event.getPlayer();
-        if (guiManager.closeDirectMenu(player, event.getInventory())) {
-            selectedReasons.remove(player.getUniqueId());
-        }
+        guiManager.closeDirectMenu(player, event.getInventory());
+        guiManager.closeAdminMenu(player, event.getInventory());
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
@@ -100,12 +96,22 @@ public class GUIListener implements Listener {
         if (!(event.getWhoClicked() instanceof Player)) return;
         Player player = (Player) event.getWhoClicked();
         String title = event.getView().getTitle();
-        if (!isAerReportGUI(title)) return;
+        Inventory top = event.getView().getTopInventory();
+        boolean admin = guiManager.isAdminMenu(player, top);
+        boolean panel = guiManager.isPanelMenu(player, top);
+        if (!admin && !panel && !isAerReportGUI(title)) return;
         event.setCancelled(true); // 先取消, 空格子/双击收集/放入物品也不放行
         Inventory inv = event.getClickedInventory();
         if (inv == null || event.getRawSlot() < 0 || event.getRawSlot() >= event.getView().getTopInventory().getSize()) return;
         ItemStack item = event.getCurrentItem();
         if (item == null || item.getType() == Material.AIR) return;
+        if (admin || panel) {
+            ClickType click = event.getClick();
+            if (click != ClickType.LEFT && click != ClickType.RIGHT) return;
+            if (panel) handlePanelClick(player, top, click, event.getRawSlot());
+            else handleAdminClick(player, top, item, click, event.getRawSlot());
+            return;
+        }
         if (title.equals(configManager.getMenuConfig("reports").getTitle())) {
             handleReportsClick(player, item, event.getClick(), event.getRawSlot());
             return;
@@ -118,18 +124,6 @@ public class GUIListener implements Listener {
             handlePunishSelectClick(player, item, event.getRawSlot());
             return;
         }
-        if (title.equals(configManager.getMenuConfig("panel").getTitle())) {
-            handlePanelClick(player, item, event.getClick(), event.getRawSlot());
-            return;
-        }
-        if (title.startsWith("处罚玩家 ")) {
-            handleAdminClick(player, item, event.getClick(), event.getRawSlot());
-            return;
-        }
-        if (title.startsWith("是否确定 处罚 ")) {
-            handleAdminConfirmClick(player, item, event.getRawSlot());
-            return;
-        }
         if (title.equals("§c§l确认完全重置数据")) {
             handleFullResetConfirmClick(player, item, event.getRawSlot());
             return;
@@ -139,7 +133,9 @@ public class GUIListener implements Listener {
     @EventHandler(priority = EventPriority.HIGHEST)
     public void onInventoryDrag(InventoryDragEvent event) {
         if (!(event.getWhoClicked() instanceof Player)) return;
-        if (isAerReportGUI(event.getView().getTitle())) event.setCancelled(true);
+        Player player = (Player) event.getWhoClicked();
+        if (guiManager.isAdminMenu(player, event.getView().getTopInventory())
+                || isAerReportGUI(event.getView().getTitle())) event.setCancelled(true);
     }
 
     private void handleReportsClick(Player player, ItemStack item, ClickType clickType, int rawSlot) {
@@ -263,7 +259,7 @@ public class GUIListener implements Listener {
         }
     }
 
-    private void handlePanelClick(Player player, ItemStack item, ClickType clickType, int rawSlot) {
+    private void handlePanelClick(Player player, Inventory top, ClickType clickType, int rawSlot) {
         if (!player.hasPermission("aerreport.staff.main")) {
             player.closeInventory();
             return;
@@ -309,35 +305,39 @@ public class GUIListener implements Listener {
             guiManager.openPanelGUI(player, page + 1);
             return;
         }
-        if (isInSlot(item, menuConfig, "report")) {
-            String displayName = item.getItemMeta().getDisplayName();
-            String idStr = ChatColor.stripColor(displayName).replaceAll("[^0-9]", "");
-            try {
-                int reportId = Integer.parseInt(idStr);
-                ReportRecord cached = guiManager.getCachedPanelReport(player.getUniqueId(), reportId);
-                if (cached != null) {
-                    guiManager.openAdminGUINow(player, cached);
-                    return;
-                }
-                BooleanSupplier current = guiManager.getTargetResolver().beginRequest(player.getUniqueId());
-                plugin.getDatabaseManager().asyncRun(() -> {
-                    ReportRecord record = reportManager.getReport(reportId);
-                    Bukkit.getScheduler().runTask(plugin, () -> {
-                        if (current.getAsBoolean() && record != null) guiManager.openAdminGUINow(player, record);
-                    });
-                });
-            } catch (NumberFormatException e) {
-                player.sendMessage(configManager.getMessage("gui.parse-id-fail"));
-            }
-        }
+        ReportRecord cached = guiManager.getPanelReport(player, top, rawSlot);
+        if (cached != null) plugin.getTrackingManager().select(player, cached, clickType == ClickType.RIGHT);
     }
 
-    private void handleAdminClick(Player player, ItemStack item, ClickType clickType, int slot) {
-        MenuConfig menuConfig = configManager.getMenuConfig("admin");
+    private void handleAdminClick(Player player, Inventory top, ItemStack item, ClickType clickType, int slot) {
+        boolean tracked = guiManager.isTrackedMenu(player, top);
+        MenuConfig menuConfig = configManager.getMenuConfig(tracked ? "admin_track" : "admin");
         ReportRecord record = reportManager.getSelectedReport(player.getUniqueId());
         if (!guiManager.canManage(player, record)) {
             player.closeInventory();
             return;
+        }
+        if (tracked) {
+            if (isClickInSlot(slot, menuConfig, "release")) {
+                plugin.getTrackingManager().release(player, record);
+                return;
+            }
+            if (isClickInSlot(slot, menuConfig, menuConfig.trackKey(record.isAutoFollow()))) {
+                plugin.getTrackingManager().toggle(player, record, !record.isAutoFollow(), top);
+                return;
+            }
+            boolean patrol = plugin.isPatrolling(player.getUniqueId());
+            if (isClickInSlot(slot, menuConfig, patrol ? "volun_off" : "volun_on")) {
+                if (patrol) {
+                    if (record.isAutoFollow()) plugin.getTrackingManager().toggle(player, record, false, top);
+                    plugin.getVolunteerManager().exitPatrol(player);
+                    player.closeInventory();
+                } else {
+                    plugin.getVolunteerManager().enterPatrol(player);
+                    plugin.getTrackingManager().openDefault(player);
+                }
+                return;
+            }
         }
         if (isClickInSlot(slot, menuConfig, "close")) {
             player.closeInventory();
@@ -356,11 +356,15 @@ public class GUIListener implements Listener {
             // 合并举报后, 直接把当前合并组(同 reported+type)判定为虚假举报
             final String staffUuid = player.getUniqueId().toString();
             final String staffName = player.getName();
+            guiManager.detachDirectMenu(player.getUniqueId());
+            player.closeInventory();
+            plugin.getTrackingManager().invalidateMove(player, record);
             reportManager.claimForFake(record.getId(), record.getReportedUuid(), record.getReportType(), staffUuid, staffName, claimed -> {
                 if (!claimed) {
                     player.sendMessage(configManager.getMessage("gui.report-already-processed"));
                     return;
                 }
+                plugin.getTrackingManager().complete(player, record);
                 reportManager.finishFake(record.getId(), staffUuid, staffName, ok -> {
                     if (!ok) {
                         player.sendMessage(configManager.getMessage("gui.process-fail"));
@@ -368,7 +372,6 @@ public class GUIListener implements Listener {
                     }
                     player.sendMessage(configManager.getMessage("gui.fake-report-batch"));
                     plugin.getVolunteerManager().restoreAfterProcess(player);
-                    player.closeInventory();
                 });
             });
             return;
@@ -378,15 +381,12 @@ public class GUIListener implements Listener {
             handleTeleportClick(player, record, false, ClickType.RIGHT);
             return;
         }
-        // ban365/ban3650: 弹出 admin_confirm 确认面板
         if (isClickInSlot(slot, menuConfig, "ban365")) {
-            selectedReasons.put(player.getUniqueId(), "ban365");
-            guiManager.openAdminConfirmGUI(player, record, "ban365", "封禁365天");
+            punish(player, record, "ban365");
             return;
         }
         if (isClickInSlot(slot, menuConfig, "ban3650")) {
-            selectedReasons.put(player.getUniqueId(), "ban3650");
-            guiManager.openAdminConfirmGUI(player, record, "ban3650", "封禁3650天");
+            punish(player, record, "ban3650");
             return;
         }
         // report_player/reported_player 物品左/右键传送, 注释配置后 slot=-1 自动不进
@@ -403,8 +403,7 @@ public class GUIListener implements Listener {
             String reasonName = ChatColor.stripColor(item.getItemMeta().getDisplayName());
             ReasonConfig reason = findReasonByName(reasonName);
             if (reason != null) {
-                selectedReasons.put(player.getUniqueId(), reason.getId());
-                guiManager.openAdminConfirmGUI(player, record, reason.getId(), reason.getName());
+                punish(player, record, reason.getId());
             } else {
                 player.sendMessage(configManager.getMessage("gui.reason-not-found"));
             }
@@ -524,20 +523,7 @@ public class GUIListener implements Listener {
         player.sendMessage(configManager.getMessage("teleport.to-player-cross-server", placeholders));
     }
 
-    private void handleAdminConfirmClick(Player player, ItemStack item, int slot) {
-        MenuConfig menuConfig = configManager.getMenuConfig("admin_confirm");
-        ReportRecord record = reportManager.getSelectedReport(player.getUniqueId());
-        String reasonId = selectedReasons.get(player.getUniqueId());
-        if (reasonId == null || !guiManager.canManage(player, record)) {
-            player.closeInventory();
-            return;
-        }
-        if (isClickInSlot(slot, menuConfig, "cancel")) {
-            selectedReasons.remove(player.getUniqueId());
-            guiManager.openAdminGUINow(player, record);
-            return;
-        }
-        if (!isClickInSlot(slot, menuConfig, "confirm")) return;
+    private void punish(Player player, ReportRecord record, String reasonId) {
         boolean special = "ban365".equals(reasonId) || "ban3650".equals(reasonId);
         ReasonConfig reason = special ? null : configManager.getReason(reasonId);
         if (!special && reason == null) {
@@ -545,8 +531,7 @@ public class GUIListener implements Listener {
             player.closeInventory();
             return;
         }
-        selectedReasons.remove(player.getUniqueId());
-        // 确认按钮主动关窗，后续由在线复核和处罚流程决定结果。
+        // 主动关窗不计为 /vtn 放弃处罚；仍需通过在线复核和数据库抢占。
         guiManager.detachDirectMenu(player.getUniqueId());
         player.closeInventory();
         ReportTarget direct = record.getDirectTarget();
@@ -599,6 +584,7 @@ public class GUIListener implements Listener {
     private void claimAndPunish(Player player, ReportRecord record, String reasonId, ReasonConfig reason) {
         String staffUuid = player.getUniqueId().toString();
         String staffName = player.getName();
+        plugin.getTrackingManager().invalidateMove(player, record);
         reportManager.claimForProcess(record.getId(), record.getReportedUuid(), record.getReportType(),
                 staffUuid, staffName, claimed -> {
             if (!claimed) {
@@ -609,7 +595,7 @@ public class GUIListener implements Listener {
                 return;
             }
             if (!guiManager.canManage(player, record)) {
-                reportManager.releaseProcessClaim(record.getId(), staffUuid);
+                rollback(player, record);
                 return;
             }
             if (record.getDirectTarget() == null) {
@@ -619,7 +605,7 @@ public class GUIListener implements Listener {
             // 数据库排队和抢占期间玩家可能换服、下线或换号。
             guiManager.getTargetResolver().verifyDirect(player, record.getDirectTarget(), target -> {
                 if (target == null || !supportsPunishment(target, reason)) {
-                    reportManager.releaseProcessClaim(record.getId(), staffUuid);
+                    rollback(player, record);
                     if (player.isOnline()) player.sendMessage(configManager.getMessage(
                             target == null ? "player_offline" : "remote-punish-unsupported"));
                     return;
@@ -628,6 +614,12 @@ public class GUIListener implements Listener {
                 executeClaim(player, record, reasonId, reason);
             });
         });
+    }
+
+    private void rollback(Player player, ReportRecord record) {
+        reportManager.releaseProcessClaim(record.getId(), player.getUniqueId().toString());
+        // 同一数据库队列先回滚再读取。等命令结果期间，心跳可能因临时 processed 状态而中断。
+        if (record.isProcessing()) plugin.getTrackingManager().restore(player, false);
     }
 
     private void executeClaim(Player player, ReportRecord record, String reasonId, ReasonConfig reason) {
@@ -648,10 +640,11 @@ public class GUIListener implements Listener {
             plugin.getLogger().warning("处理举报时执行处罚失败 -> " + e.getMessage());
         }
         if (!executed) {
-            reportManager.releaseProcessClaim(record.getId(), staffUuid);
+            rollback(player, record);
             player.sendMessage(configManager.getMessage("gui.process-fail"));
             return;
         }
+        plugin.getTrackingManager().complete(player, record);
         reportManager.finishProcess(record.getId(), staffUuid, staffName, reasonId, reasonName, ok -> {
             if (!player.isOnline()) return;
             if (!ok) {
@@ -769,7 +762,6 @@ public class GUIListener implements Listener {
     
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
-        selectedReasons.remove(event.getPlayer().getUniqueId());
         guiManager.detachDirectMenu(event.getPlayer().getUniqueId());
     }
     private void handleFullResetConfirmClick(Player player, ItemStack item, int rawSlot) {

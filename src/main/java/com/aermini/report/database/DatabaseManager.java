@@ -92,6 +92,7 @@ public class DatabaseManager {
                 "status ENUM('pending', 'processing', 'processed', 'fake', 'unbanned') DEFAULT 'pending', " +
                 "processing_by VARCHAR(36), " +
                 "processing_time BIGINT, " +
+                "auto_follow BOOLEAN NOT NULL DEFAULT FALSE, " +
                 "processed_by VARCHAR(36), " +
                 "processed_by_name VARCHAR(64), " +
                 "processed_time BIGINT, " +
@@ -184,6 +185,17 @@ public class DatabaseManager {
             stmt.execute(createTeleportTable);
             stmt.execute(createLogsTable);
             stmt.execute(createVolunteerStateTable);
+            // 旧库仅需补自动跟服开关，已升级的服务器无需再执行该 DDL。
+            try (ResultSet ignored = stmt.executeQuery("SELECT auto_follow FROM " + tablePrefix + "reports LIMIT 0")) {
+                // 列已存在
+            } catch (SQLException missing) {
+                if (missing.getErrorCode() != 1054) throw missing;
+                try {
+                    stmt.execute("ALTER TABLE " + tablePrefix + "reports ADD COLUMN auto_follow BOOLEAN NOT NULL DEFAULT FALSE");
+                } catch (SQLException race) {
+                    if (race.getErrorCode() != 1060) throw race; // 另一子服已完成迁移
+                }
+            }
             try {
                 stmt.execute("ALTER TABLE " + tablePrefix + "reports " +
                         "MODIFY COLUMN status ENUM('pending','processing','processed','fake','unbanned') DEFAULT 'pending'");

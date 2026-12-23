@@ -23,7 +23,7 @@ public class VexViewKeyListener implements Listener {
         if (!MinecraftKeys.KEY_P.isTheKey(event.getKey())) return;
         Player player = event.getPlayer();
         if (player.hasPermission("aerreport.staff.main")) {
-            plugin.getGUIManager().openPanelGUI(player, 1);
+            plugin.getTrackingManager().openDefault(player);
         } else {
             String serverName = plugin.getServerName();
             if (serverName != null && !serverName.toLowerCase().contains("lobby")) {

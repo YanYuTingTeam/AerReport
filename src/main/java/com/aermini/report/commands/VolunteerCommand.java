@@ -24,7 +24,7 @@ public class VolunteerCommand implements CommandExecutor {
             sender.sendMessage(plugin.getConfigManager().getMessage("common.no-permission"));
             return true;
         }
-        plugin.getGUIManager().openPanelGUI(player, 1);
+        plugin.getTrackingManager().openDefault(player);
         return true;
     }
 }

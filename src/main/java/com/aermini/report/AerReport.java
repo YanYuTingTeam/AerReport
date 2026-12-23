@@ -24,6 +24,7 @@ import com.aermini.report.managers.ChatManager;
 import com.aermini.report.managers.ConfigManager;
 import com.aermini.report.managers.PlayerDataManager;
 import com.aermini.report.managers.ReportManager;
+import com.aermini.report.managers.ReportTrackingManager;
 import com.aermini.report.managers.TeleportManager;
 import com.aermini.report.managers.VolunteerManager;
 import com.aermini.report.utils.RedisKeys;
@@ -36,6 +37,7 @@ public class AerReport extends JavaPlugin {
     private ConfigManager configManager;
     private DatabaseManager databaseManager;
     private ReportManager reportManager;
+    private ReportTrackingManager trackingManager;
     private GUIManager guiManager;
     private BungeeManager bungeeManager;
     private TeleportManager teleportManager;
@@ -62,6 +64,7 @@ public class AerReport extends JavaPlugin {
         chatManager = new ChatManager(this);
         playerDataManager = new PlayerDataManager(this);
         volunteerManager = new VolunteerManager(this);
+        trackingManager = new ReportTrackingManager(this);
 
         registerCommands();
         registerListeners();
@@ -100,6 +103,17 @@ public class AerReport extends JavaPlugin {
     }
 
     private void startTasks() {
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            if (!player.hasPermission("aerreport.staff.main")) continue;
+            databaseManager.asyncRun(() -> volunteerManager.syncPatrolFromDb(player));
+            trackingManager.restore(player, false);
+        }
+        getServer().getScheduler().runTaskTimer(this, trackingManager::heartbeat, 20L, 300L);
+        getServer().getScheduler().runTaskTimer(this, () -> {
+            trackingManager.poll();
+            guiManager.refreshOpenPanels();
+        }, 60L, 60L);
+
         getServer().getScheduler().runTaskTimerAsynchronously(this, () -> {
             teleportManager.cleanupExpiredRequests();
             chatManager.cleanupOldMessages();
@@ -174,6 +188,7 @@ public class AerReport extends JavaPlugin {
     public ConfigManager getConfigManager() { return configManager; }
     public DatabaseManager getDatabaseManager() { return databaseManager; }
     public ReportManager getReportManager() { return reportManager; }
+    public ReportTrackingManager getTrackingManager() { return trackingManager; }
     public GUIManager getGUIManager() { return guiManager; }
     public BungeeManager getBungeeManager() { return bungeeManager; }
     public TeleportManager getTeleportManager() { return teleportManager; }
