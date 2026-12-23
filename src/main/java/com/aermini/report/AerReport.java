@@ -108,7 +108,7 @@ public class AerReport extends JavaPlugin {
     private void startTasks() {
         for (Player player : Bukkit.getOnlinePlayers()) {
             if (!player.hasPermission("aerreport.staff.main")) continue;
-            databaseManager.asyncRun(() -> volunteerManager.syncPatrolFromDb(player));
+            volunteerManager.restorePatrol(player);
             trackingManager.restore(player, false);
         }
         getServer().getScheduler().runTaskTimer(this, trackingManager::heartbeat, 20L, 300L);

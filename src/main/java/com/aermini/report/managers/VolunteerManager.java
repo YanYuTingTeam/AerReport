@@ -8,6 +8,7 @@ import org.bukkit.GameMode;
 import org.bukkit.entity.Player;
 import org.bukkit.metadata.FixedMetadataValue;
 
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,10 @@ public class VolunteerManager {
     private final DatabaseManager databaseManager;
     private final Map<UUID, org.bukkit.Location> originalLocations = new HashMap<>();
     private final java.util.Set<UUID> patrolSet = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    // 以下状态只在主线程使用。手动切换、退出或重新登录都会使旧的入服查询失效。
+    private final Map<UUID, Object> pendingRestores = new HashMap<>();
+    private boolean visibilityCheckPending;
 
     public VolunteerManager(AerReport plugin) {
         this.plugin = plugin;
@@ -64,10 +69,16 @@ public class VolunteerManager {
         return originalLocations.containsKey(playerUuid);
     }
 
+    public void markPatrolling(Player player) {
+        patrolSet.add(player.getUniqueId());
+        player.setMetadata(PATROL_METADATA, new FixedMetadataValue(plugin, true));
+    }
+
     public void enterPatrol(Player player) {
         UUID uuid = player.getUniqueId();
-        patrolSet.add(uuid);
-        player.setMetadata(PATROL_METADATA, new FixedMetadataValue(plugin, true));
+        pendingRestores.remove(uuid);
+        markPatrolling(player);
+        refreshPatrolVisibility(null, false);
         databaseManager.asyncRun(() -> {
             try {
                 plugin.getRedisManager().run(j -> j.hset(RedisKeys.player(uuid), "patrol", "1"));
@@ -85,6 +96,7 @@ public class VolunteerManager {
 
     public void exitPatrol(Player player) {
         UUID uuid = player.getUniqueId();
+        pendingRestores.remove(uuid);
         patrolSet.remove(uuid);
         revertPatrol(player);
         databaseManager.asyncRun(() -> {
@@ -95,7 +107,7 @@ public class VolunteerManager {
             databaseManager.setVolunteerPatrol(uuid, false);
             if (!plugin.isEnabled()) return;
             Bukkit.getScheduler().runTask(plugin, () -> {
-                if (!player.isOnline()) return;
+                if (!player.isOnline() || isPatrolling(uuid)) return;
                 executeExitCommands(player);
                 String returnServer = plugin.getConfigManager().getReturnServer();
                 if (returnServer != null && !returnServer.isEmpty()) {
@@ -110,9 +122,12 @@ public class VolunteerManager {
 
     public void handleQuit(Player player) {
         UUID uuid = player.getUniqueId();
+        pendingRestores.remove(uuid);
         player.removeMetadata(PATROL_METADATA, plugin);
         patrolSet.remove(uuid);
         originalLocations.remove(uuid);
+        // Quit 触发时 Bukkit 的在线集合可能仍包含即将离开的玩家。
+        refreshAfterPlayerChange(player);
     }
 
     public boolean isPatrolling(UUID uuid) {
@@ -125,8 +140,29 @@ public class VolunteerManager {
         }
     }
 
-    public boolean syncPatrolFromDb(Player player) {
+    public void restorePatrol(Player player) {
         UUID uuid = player.getUniqueId();
+        Object request = new Object();
+        pendingRestores.put(uuid, request);
+        databaseManager.asyncRun(() -> {
+            Boolean patrol = readPatrol(uuid);
+            if (!plugin.isEnabled()) return;
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (!pendingRestores.remove(uuid, request) || !player.isOnline()) return;
+                if (!player.hasPermission("aerreport.staff.main") || Boolean.FALSE.equals(patrol)) {
+                    if (patrolSet.remove(uuid)) revertPatrol(player);
+                    return;
+                }
+                if (Boolean.TRUE.equals(patrol)) patrolSet.add(uuid);
+                if (!isPatrolling(uuid)) return;
+                applyPatrol(player);
+                schedulePatrolReapply(player);
+                plugin.getGUIManager().hidePatrolFromReportMenus(player);
+            });
+        });
+    }
+
+    private Boolean readPatrol(UUID uuid) {
         Boolean patrol = databaseManager.queryVolunteerPatrolOrNull(uuid);
         if (patrol != null) {
             if (plugin.isEnabled()) {
@@ -144,16 +180,6 @@ public class VolunteerManager {
             } catch (Exception ignored) {
             }
         }
-        if (patrol == null) return false;
-        if (patrol) patrolSet.add(uuid);
-        else if (plugin.isEnabled()) {
-            Bukkit.getScheduler().runTask(plugin, () -> {
-                if (player.isOnline() && !isPatrolling(uuid)) {
-                    patrolSet.remove(uuid);
-                    player.removeMetadata(PATROL_METADATA, plugin);
-                }
-            });
-        }
         return patrol;
     }
 
@@ -163,10 +189,7 @@ public class VolunteerManager {
         patrolPlayer.setAllowFlight(true);
         patrolPlayer.setFlying(true);
         patrolPlayer.setMetadata(PATROL_METADATA, new FixedMetadataValue(plugin, true));
-        for (Player other : Bukkit.getOnlinePlayers()) {
-            if (other.getUniqueId().equals(patrolPlayer.getUniqueId())) continue;
-            other.hidePlayer(patrolPlayer);
-        }
+        refreshPatrolVisibility(null, false);
     }
 
     public void revertPatrol(Player patrolPlayer) {
@@ -178,6 +201,8 @@ public class VolunteerManager {
         for (Player other : Bukkit.getOnlinePlayers()) {
             if (other.getUniqueId().equals(patrolPlayer.getUniqueId())) continue;
             other.showPlayer(patrolPlayer);
+            // 退出巡查后，该玩家也要立即失去对其余巡查者的可见性。
+            if (isPatrolling(other.getUniqueId())) patrolPlayer.hidePlayer(other);
         }
     }
 
@@ -191,11 +216,36 @@ public class VolunteerManager {
         }, 40L);
     }
 
-    public void hidePatrolsFrom(Player joiningPlayer) {
-        for (UUID patrolUuid : patrolSet) {
-            Player patrolPlayer = Bukkit.getPlayer(patrolUuid);
-            if (patrolPlayer != null && patrolPlayer.isOnline()) {
-                joiningPlayer.hidePlayer(patrolPlayer);
+    public void refreshOnJoin() {
+        refreshAfterPlayerChange(null);
+    }
+
+    private void refreshAfterPlayerChange(Player leaving) {
+        if (patrolSet.isEmpty()) return;
+        refreshPatrolVisibility(leaving, false);
+        if (visibilityCheckPending) return;
+        visibilityCheckPending = true;
+        // BedwarsRel 等插件可能在进出服后的 1～15 tick 重设可见性。合并同一 tick 的复查。
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            visibilityCheckPending = false;
+            refreshPatrolVisibility(null, true);
+            Bukkit.getScheduler().runTaskLater(plugin, () -> refreshPatrolVisibility(null, true), 20L);
+        });
+    }
+
+    private void refreshPatrolVisibility(Player leaving, boolean onlyChanged) {
+        if (patrolSet.isEmpty()) return;
+        Collection<? extends Player> online = Bukkit.getOnlinePlayers();
+        for (Player patrol : online) {
+            if (patrol == leaving || !patrol.isOnline() || !isPatrolling(patrol.getUniqueId())) continue;
+            for (Player viewer : online) {
+                if (viewer == leaving || !viewer.isOnline() || viewer.getUniqueId().equals(patrol.getUniqueId())) continue;
+                if (isPatrolling(viewer.getUniqueId())) {
+                    // 刚开启巡查的玩家可能已被旧逻辑或其他插件隐藏了同伴。
+                    if (!viewer.canSee(patrol)) viewer.showPlayer(patrol);
+                } else if (!onlyChanged || viewer.canSee(patrol)) {
+                    viewer.hidePlayer(patrol);
+                }
             }
         }
     }

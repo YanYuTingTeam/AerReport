@@ -3,7 +3,6 @@ package com.aermini.report.listeners;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.entity.Player;
-import org.bukkit.metadata.FixedMetadataValue;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -15,7 +14,6 @@ import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerToggleFlightEvent;
 
 import com.aermini.report.AerReport;
-import com.aermini.report.managers.VolunteerManager;
 import com.aermini.report.utils.RedisKeys;
 
 import net.md_5.bungee.api.chat.ClickEvent;
@@ -44,7 +42,7 @@ public class ChatListener implements Listener {
         Player player = event.getPlayer();
         if (!player.hasPermission("aerreport.staff.main")) return;
         if (plugin.getDatabaseManager().isVolunteerPatrol(player.getUniqueId())) {
-            player.setMetadata(VolunteerManager.PATROL_METADATA, new FixedMetadataValue(plugin, true));
+            plugin.getVolunteerManager().markPatrolling(player);
             event.setJoinMessage(null);
         }
     }
@@ -71,21 +69,10 @@ public class ChatListener implements Listener {
             j.hset(RedisKeys.player(joinUuid), "server", serverName);
         }));
 
-        plugin.getVolunteerManager().hidePatrolsFrom(player);
+        plugin.getVolunteerManager().refreshOnJoin();
 
         if (player.hasPermission("aerreport.staff.main")) {
-            plugin.getDatabaseManager().asyncRun(() -> {
-                boolean patrol = plugin.getVolunteerManager().syncPatrolFromDb(player);
-                if (patrol) {
-                    Bukkit.getScheduler().runTask(plugin, () -> {
-                        if (!player.isOnline() || !plugin.isPatrolling(joinUuid)) return;
-                        plugin.getVolunteerManager().applyPatrol(player);
-                        plugin.getVolunteerManager().schedulePatrolReapply(player);
-                        plugin.getGUIManager().hidePatrolFromReportMenus(player);
-                    });
-                }
-            });
-
+            plugin.getVolunteerManager().restorePatrol(player);
             plugin.getTrackingManager().restore(player, false);
             plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
                 plugin.getDatabaseManager().asyncRun(() -> {
@@ -128,7 +115,9 @@ public class ChatListener implements Listener {
         if (!plugin.getVolunteerManager().isPatrolling(player.getUniqueId())) return;
         if (event.getNewGameMode() == GameMode.SPECTATOR) return;
         event.setCancelled(true);
-        Bukkit.getScheduler().runTask(plugin, () -> player.setGameMode(GameMode.SPECTATOR));
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            if (player.isOnline()) plugin.getVolunteerManager().enforcePatrolGameMode(player);
+        });
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)

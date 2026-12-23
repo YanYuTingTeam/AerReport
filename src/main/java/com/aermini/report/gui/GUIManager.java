@@ -411,7 +411,6 @@ public class GUIManager {
         int totalReports = reportManager.getPendingMergedCount(type);
         int totalPages = (int) Math.ceil((double) totalReports / pageSize);
         if (totalPages == 0) totalPages = 1;
-        final boolean patrol = plugin.getVolunteerManager().syncPatrolFromDb(player);
         Bukkit.getScheduler().runTask(plugin, () -> {
         if (!current.getAsBoolean() || !player.isOnline() || !player.hasPermission("aerreport.staff.main")) return;
         String title = menuConfig.getTitle();
@@ -471,7 +470,7 @@ public class GUIManager {
                     menuConfig.getData("backindex"), menuConfig.getName("backindex"), new ArrayList<>());
             inv.setItem(backindexSlot, backindexItem);
         }
-        setButton(inv, menuConfig, patrol ? "volun_off" : "volun_on");
+        setButton(inv, menuConfig, plugin.isPatrolling(player.getUniqueId()) ? "volun_off" : "volun_on");
         InventoryView opened = player.openInventory(inv);
         if (opened != null) {
             windows.put(player.getUniqueId(), new MenuWindow(opened.getTopInventory(), false, pageCache));

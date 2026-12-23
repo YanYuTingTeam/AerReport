@@ -359,6 +359,9 @@ menu:
       data: 14
       name: '&f判定为&c&l虚假举报'
 
+# 关闭后，本服发起的封禁不请求播报，本服收到的跨服封禁也会跳过播报。封禁仍正常执行。
+broadcast: true
+
 reasons:
   fly:
     type: 'behaviour'

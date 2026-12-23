@@ -195,6 +195,10 @@ public class ConfigManager {
         return cooldown;
     }
 
+    public boolean isBanBroadcastEnabled() {
+        return config.getBoolean("broadcast", true);
+    }
+
     public int getMaxRepeat() {
         return config.getInt("settings.max-repeat", 3);
     }

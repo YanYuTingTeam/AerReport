@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-/** 在抢占举报并核对身份后调用。跨服时只有目标服发完公告并回执后才允许执行在线封禁。 */
+/** 在抢占举报并核对身份后调用。发起服启用播报时，在线目标所在服须确认已播报或按配置跳过。 */
 public final class BanBroadcastManager {
     private final AerReport plugin;
     private final DatabaseManager db;
@@ -39,6 +39,10 @@ public final class BanBroadcastManager {
             done.accept(announce(target, record.getReportedName()));
             return;
         }
+        if (!plugin.getConfigManager().isBanBroadcastEnabled()) {
+            done.accept(true);
+            return;
+        }
         // 不能用举报时的服务器推断当前房间。由持有该 UUID 在线连接的子服领取。
         String owner = staff.getUniqueId().toString();
         db.asyncRun(() -> {
@@ -59,6 +63,8 @@ public final class BanBroadcastManager {
 
     private boolean announce(Player player, String expectedName) {
         if (!expectedName.equalsIgnoreCase(player.getName())) return false;
+        // 目标服即使关闭播报，也要在核验身份后给发起服成功回执。
+        if (!plugin.getConfigManager().isBanBroadcastEnabled()) return true;
         String template = plugin.getConfigManager().getMessage("broadcast.ban");
         return audience.broadcast(player, template.replace("%player%", player.getName()));
     }
