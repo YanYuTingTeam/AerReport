@@ -706,7 +706,7 @@ public class GUIManager {
         if (record.getId() > 0) setButton(inv, menuConfig, "cancel");
         setButton(inv, menuConfig, "teleport");
         setButton(inv, menuConfig, "ban365");
-        setButton(inv, menuConfig, "ban3650");
+        setButton(inv, menuConfig, "ban14");
 
         List<ReasonConfig> reasonConfigs = config.getReasonList();
         List<Integer> slots = menuConfig.getSlots("reasons");

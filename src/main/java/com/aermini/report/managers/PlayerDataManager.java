@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 public class PlayerDataManager {
@@ -35,9 +36,9 @@ public class PlayerDataManager {
     private static final class PendingLookup {
         final Player requester;
         final String name;
-        final Consumer<ReportTarget> callback;
+        final BiConsumer<ReportTarget, Boolean> callback;
 
-        PendingLookup(Player requester, String name, Consumer<ReportTarget> callback) {
+        PendingLookup(Player requester, String name, BiConsumer<ReportTarget, Boolean> callback) {
             this.requester = requester;
             this.name = name;
             this.callback = callback;
@@ -115,9 +116,18 @@ public class PlayerDataManager {
     }
 
     public void resolveOnlinePlayer(Player requester, String name, Consumer<ReportTarget> callback) {
+        lookup(requester, name, (target, offline) -> callback.accept(target));
+    }
+
+    /** 仅代理明确返回 online=false 才允许跳过无接收人的历史举报播报。 */
+    public void confirmOffline(Player requester, String name, Consumer<Boolean> callback) {
+        lookup(requester, name, (target, offline) -> callback.accept(offline));
+    }
+
+    private void lookup(Player requester, String name, BiConsumer<ReportTarget, Boolean> callback) {
         onMain(() -> {
             if (!requester.isOnline() || name == null || name.trim().isEmpty() || name.length() > 64) {
-                callback.accept(null);
+                callback.accept(null, false);
                 return;
             }
             String id = UUID.randomUUID().toString();
@@ -139,7 +149,7 @@ public class PlayerDataManager {
 
     private void failLookup(String id) {
         PendingLookup pending = lookups.remove(id);
-        if (pending != null) pending.callback.accept(null);
+        if (pending != null) pending.callback.accept(null, false);
     }
 
     private void receiveLookup(Player sender, JsonObject response) {
@@ -147,7 +157,8 @@ public class PlayerDataManager {
         PendingLookup pending = lookups.get(id);
         if (pending == null || pending.requester != sender) return;
         lookups.remove(id);
-        pending.callback.accept(sender.isOnline() ? parseTarget(response, pending.name) : null);
+        pending.callback.accept(sender.isOnline() ? parseTarget(response, pending.name) : null,
+                sender.isOnline() && new JsonPrimitive(false).equals(response.get("online")));
     }
 
     private static String stringField(JsonObject obj, String key) {

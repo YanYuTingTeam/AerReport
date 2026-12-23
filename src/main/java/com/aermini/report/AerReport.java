@@ -19,6 +19,7 @@ import com.aermini.report.gui.GUIManager;
 import com.aermini.report.listeners.ChatListener;
 import com.aermini.report.listeners.GUIListener;
 import com.aermini.report.listeners.VexViewKeyListener;
+import com.aermini.report.managers.BanBroadcastManager;
 import com.aermini.report.managers.BungeeManager;
 import com.aermini.report.managers.ChatManager;
 import com.aermini.report.managers.ConfigManager;
@@ -40,6 +41,7 @@ public class AerReport extends JavaPlugin {
     private ReportTrackingManager trackingManager;
     private GUIManager guiManager;
     private BungeeManager bungeeManager;
+    private BanBroadcastManager banBroadcastManager;
     private TeleportManager teleportManager;
     private ChatManager chatManager;
     private PlayerDataManager playerDataManager;
@@ -65,6 +67,7 @@ public class AerReport extends JavaPlugin {
         playerDataManager = new PlayerDataManager(this);
         volunteerManager = new VolunteerManager(this);
         trackingManager = new ReportTrackingManager(this);
+        banBroadcastManager = new BanBroadcastManager(this);
 
         registerCommands();
         registerListeners();
@@ -109,6 +112,8 @@ public class AerReport extends JavaPlugin {
             trackingManager.restore(player, false);
         }
         getServer().getScheduler().runTaskTimer(this, trackingManager::heartbeat, 20L, 300L);
+        getServer().getScheduler().runTaskTimer(this, banBroadcastManager::poll, 20L, 20L);
+        getServer().getScheduler().runTaskTimerAsynchronously(this, banBroadcastManager::cleanup, 1200L, 1200L);
         getServer().getScheduler().runTaskTimer(this, () -> {
             trackingManager.poll();
             guiManager.refreshOpenPanels();
@@ -190,6 +195,7 @@ public class AerReport extends JavaPlugin {
     public ReportManager getReportManager() { return reportManager; }
     public ReportTrackingManager getTrackingManager() { return trackingManager; }
     public GUIManager getGUIManager() { return guiManager; }
+    public BanBroadcastManager getBanBroadcastManager() { return banBroadcastManager; }
     public BungeeManager getBungeeManager() { return bungeeManager; }
     public TeleportManager getTeleportManager() { return teleportManager; }
     public ChatManager getChatManager() { return chatManager; }

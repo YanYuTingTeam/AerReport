@@ -38,6 +38,7 @@ teleport:
 gui:
   track-released: "&7&l[举报系统]>>> &r&7已放弃追踪，举报已退回待处理列表。"
   processing-by-other: "&7&l[举报系统]>>> &r&7该举报正在被 &d&l{staff} &r&7处理中"
+  ban-broadcast-failed: "&7&l[举报系统]>>> &c未能确认封禁播报，已取消本次封禁，请重新核对目标。"
   process-fail: "&7&l[举报系统]>>> &r&7无法处理该举报, 请稍后再试"
   parse-id-fail: "&7&l[举报系统]>>> &r&7无法解析举报编号"
   cancel-process: "&7&l[举报系统]>>> &r&7放弃处理该举报"
@@ -77,3 +78,11 @@ admin:
   help-reset-all: "&f/aerreport reset all &7- &9重置所有举报"
   help-fullreset: "&f/aerreport fullreset &7- &9&c&l完全重置所有数据"
   help-footer: "&c=================================="
+
+broadcast:
+  ban: |-
+    &l&c■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■
+    &c➤
+    &c➤ §c玩家§l§e%player%§r§c 在本局游戏中行为异常,已被踢出游戏并封禁处罚
+    &c➤
+    &l&c■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■

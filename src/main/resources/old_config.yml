@@ -399,7 +399,7 @@ reasons:
     data: 0
     punish:
       - '[CONSOLE] matrix kick {reported} 由于不正当的游戏行为被踢出游戏'
-      - '[COMMAND] ban {reported} 3650d volunteer:chat, reason:obscene'
+      - '[COMMAND] ban {reported} 14d volunteer:chat, reason:obscene'
   fraud:
     type: 'chat'
     name: '诈骗'
@@ -407,7 +407,7 @@ reasons:
     data: 0
     punish:
       - '[CONSOLE] matrix kick {reported} 由于不正当的游戏行为被踢出游戏'
-      - '[COMMAND] ban {reported} 3650d volunteer:chat, reason:fraud'
+      - '[COMMAND] ban {reported} 14d volunteer:chat, reason:fraud'
   porn:
     type: 'chat'
     name: '黄色'
@@ -415,7 +415,7 @@ reasons:
     data: 4
     punish:
       - '[CONSOLE] matrix kick {reported} 由于不正当的游戏行为被踢出游戏'
-      - '[COMMAND] ban {reported} 3650d volunteer:chat, reason:porn'
+      - '[COMMAND] ban {reported} 14d volunteer:chat, reason:porn'
   chatother:
     type: 'chat'
     name: '其他言论违规'
@@ -423,7 +423,7 @@ reasons:
     data: 0
     punish:
       - '[CONSOLE] matrix kick {reported} 由于不正当的游戏行为被踢出游戏'
-      - '[COMMAND] ban {reported} 3650d volunteer:chat, reason:chatother'
+      - '[COMMAND] ban {reported} 14d volunteer:chat, reason:chatother'
 
 spec:
   - '[COMMAND] gamemode spectator'

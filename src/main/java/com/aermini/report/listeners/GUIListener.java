@@ -385,8 +385,8 @@ public class GUIListener implements Listener {
             punish(player, record, "ban365");
             return;
         }
-        if (isClickInSlot(slot, menuConfig, "ban3650")) {
-            punish(player, record, "ban3650");
+        if (isClickInSlot(slot, menuConfig, "ban14")) {
+            punish(player, record, "ban14");
             return;
         }
         // report_player/reported_player 物品左/右键传送, 注释配置后 slot=-1 自动不进
@@ -524,7 +524,7 @@ public class GUIListener implements Listener {
     }
 
     private void punish(Player player, ReportRecord record, String reasonId) {
-        boolean special = "ban365".equals(reasonId) || "ban3650".equals(reasonId);
+        boolean special = "ban365".equals(reasonId) || "ban14".equals(reasonId);
         ReasonConfig reason = special ? null : configManager.getReason(reasonId);
         if (!special && reason == null) {
             player.sendMessage(configManager.getMessage("gui.reason-config-error"));
@@ -578,7 +578,7 @@ public class GUIListener implements Listener {
     private boolean supportsPunishment(ReportTarget target, ReasonConfig reason) {
         return target.getServer().equals(plugin.getServerName()) || reason == null
                 || (!reason.getPunish().isEmpty() && reason.getPunish().stream()
-                        .allMatch(cmd -> cmd.startsWith("[CONSOLE] ")));
+                        .allMatch(GUIListener::isConsole));
     }
 
     private void claimAndPunish(Player player, ReportRecord record, String reasonId, ReasonConfig reason) {
@@ -623,14 +623,38 @@ public class GUIListener implements Listener {
     }
 
     private void executeClaim(Player player, ReportRecord record, String reasonId, ReasonConfig reason) {
+        if (!guiManager.canManage(player, record)) {
+            rollback(player, record);
+            return;
+        }
+        Player local = Bukkit.getPlayer(UUID.fromString(record.getReportedUuid()));
+        boolean canRunPlayerCommand = local != null && local.isOnline();
+        boolean ban = reason == null || reason.getPunish().stream()
+                .anyMatch(action -> ConfigManager.isBanCommand(action)
+                        && (canRunPlayerCommand || isConsole(action)));
+        if (!ban) {
+            dispatchClaim(player, record, reasonId, reason);
+            return;
+        }
+        plugin.getBanBroadcastManager().beforeBan(player, record, sent -> {
+            if (!sent || !guiManager.canManage(player, record)) {
+                rollback(player, record);
+                if (player.isOnline()) player.sendMessage(configManager.getMessage("gui.ban-broadcast-failed"));
+                return;
+            }
+            dispatchClaim(player, record, reasonId, reason);
+        });
+    }
+
+    private void dispatchClaim(Player player, ReportRecord record, String reasonId, ReasonConfig reason) {
         String staffUuid = player.getUniqueId().toString();
         String staffName = player.getName();
         String reasonName = reason != null ? reason.getName()
-                : "ban365".equals(reasonId) ? "封禁365天" : "封禁3650天";
+                : "ban365".equals(reasonId) ? "封禁365天" : "封禁14天";
         boolean executed = false;
         try {
             if (reason == null) {
-                String duration = "ban365".equals(reasonId) ? "365d" : "3650d";
+                String duration = "ban365".equals(reasonId) ? "365d" : "14d";
                 executed = Bukkit.dispatchCommand(Bukkit.getConsoleSender(),
                         "ban " + record.getReportedName() + " " + duration + " volunteer:behaviour");
             } else {
@@ -666,42 +690,60 @@ public class GUIListener implements Listener {
         });
     }
 
+    private static boolean isConsole(String action) {
+        String command = action.trim();
+        int end = "[CONSOLE]".length();
+        return command.length() > end && command.regionMatches(true, 0, "[CONSOLE]", 0, end)
+                && Character.isWhitespace(command.charAt(end));
+    }
+
     private boolean executePunish(ReportRecord record, ReasonConfig reason) {
         String reportedName = record.getReportedName();
         Player reported = Bukkit.getPlayer(UUID.fromString(record.getReportedUuid()));
         boolean executed = false;
-        for (String cmd : reason.getPunish()) {
-            cmd = cmd.replace("{reported}", reportedName);
+        boolean includesBan = false;
+        boolean banned = false;
+        for (String action : reason.getPunish()) {
+            boolean ban = ConfigManager.isBanCommand(action);
+            includesBan |= ban;
+            String cmd = action.trim().replace("{reported}", reportedName);
             try {
-                if (cmd.startsWith("[CONSOLE] ")) {
-                    String command = cmd.substring("[CONSOLE] ".length());
-                    executed |= Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command);
-                } else if (cmd.startsWith("[COMMAND] ")) {
-                    if (reported == null || !reported.isOnline()) continue;
-                    String command = cmd.substring("[COMMAND] ".length());
-                    boolean wasOp = reported.isOp();
-                    try {
-                        reported.setOp(true);
-                        executed |= reported.performCommand(command);
-                    } finally {
-                        reported.setOp(wasOp);
-                    }
-                } else if (cmd.startsWith("[CMD] ")) {
-                    if (reported == null || !reported.isOnline()) continue;
-                    String command = cmd.substring("[CMD] ".length());
-                    executed |= reported.performCommand(command);
-                } else if (cmd.startsWith("[MESSAGE] ")) {
-                    if (reported != null && reported.isOnline()) {
-                        reported.sendMessage(ChatColor.translateAlternateColorCodes('&',
-                                cmd.substring("[MESSAGE] ".length())));
-                        executed = true;
-                    }
-                }
+                boolean ok = dispatchAction(cmd, reported);
+                executed |= ok;
+                if (ban) banned |= ok;
             } catch (Exception e) {
                 plugin.getLogger().warning("执行处罚命令失败 -> " + cmd + " : " + e.getMessage());
             }
         }
-        return executed;
+        // 附加的提示、日志等动作成功，不能替代封禁命令本身的派发结果。
+        return includesBan ? banned : executed;
+    }
+
+    private boolean dispatchAction(String cmd, Player reported) {
+        int end = cmd.indexOf(']');
+        if (end < 0 || end + 1 >= cmd.length() || !Character.isWhitespace(cmd.charAt(end + 1))) return false;
+        String action = cmd.substring(0, end + 1);
+        String value = cmd.substring(end + 1).trim();
+        String command = value.startsWith("/") ? value.substring(1) : value;
+        if ("[CONSOLE]".equalsIgnoreCase(action)) {
+            return Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command);
+        }
+        if (reported == null || !reported.isOnline()) return false;
+        if ("[COMMAND]".equalsIgnoreCase(action)) {
+            boolean wasOp = reported.isOp();
+            try {
+                reported.setOp(true);
+                return reported.performCommand(command);
+            } finally {
+                reported.setOp(wasOp);
+            }
+        }
+        if ("[CMD]".equalsIgnoreCase(action)) return reported.performCommand(command);
+        if ("[MESSAGE]".equalsIgnoreCase(action)) {
+            reported.sendMessage(ChatColor.translateAlternateColorCodes('&', value));
+            return true;
+        }
+        return false;
     }
 
     private void notifyStaff(String reportedName, String reason, String server, int reportId) {

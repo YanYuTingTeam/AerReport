@@ -283,10 +283,10 @@ menu:
       name: '&b封禁玩家365天'
       lore:
       - '&f '
-    ban3650:
+    ban14:
       slot: [10]
       item: MOB_SPAWNER
-      name: '&b封禁玩家3650天'
+      name: '&b封禁玩家14天'
       lore:
       - '&f '
     cancel:
@@ -347,10 +347,10 @@ menu:
       name: '&b封禁玩家365天'
       lore:
       - '&f '
-    ban3650:
+    ban14:
       slot: [10]
       item: MOB_SPAWNER
-      name: '&b封禁玩家3650天'
+      name: '&b封禁玩家14天'
       lore:
       - '&f '
     cancel:
@@ -429,28 +429,28 @@ reasons:
     item: 340
     data: 0
     punish:
-      - '[CONSOLE] ban {reported} 3650d volunteer:chat, reason:obscene'
+      - '[CONSOLE] ban {reported} 14d volunteer:chat, reason:obscene'
   fraud:
     type: 'chat'
     name: '诈骗'
     item: ARROW
     data: 0
     punish:
-      - '[CONSOLE] ban {reported} 3650d volunteer:chat, reason:fraud'
+      - '[CONSOLE] ban {reported} 14d volunteer:chat, reason:fraud'
   porn:
     type: 'chat'
     name: '黄色'
     item: WOOL
     data: 4
     punish:
-      - '[CONSOLE] ban {reported} 3650d volunteer:chat, reason:porn'
+      - '[CONSOLE] ban {reported} 14d volunteer:chat, reason:porn'
   chatother:
     type: 'chat'
     name: '其他言论违规'
     item: 387
     data: 0
     punish:
-      - '[CONSOLE] ban {reported} 3650d volunteer:chat, reason:chatother'
+      - '[CONSOLE] ban {reported} 14d volunteer:chat, reason:chatother'
 
 spec:
   - '[COMMAND] gamemode spectator'

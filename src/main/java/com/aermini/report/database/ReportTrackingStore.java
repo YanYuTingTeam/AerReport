@@ -87,9 +87,11 @@ public final class ReportTrackingStore {
     private boolean lockGroup(Connection conn, int id, String target, String type, String staff,
                               boolean includeDirect) throws SQLException {
         String sql = "SELECT id, report_type, status, processing_by, processing_time FROM " + reports +
-                " WHERE reported=? AND (" + PENDING + " OR (status='processed' AND processing_by IS NOT NULL AND processing_time>?))" +
+                " WHERE reported=? AND (" + PENDING +
+                // 普通 /vtn 没有 processing_by，等待播报回执时也不能被另一张新工单重复处罚。
+                " OR (status='processed' AND processed_time>? AND processed_reason_id IS NULL AND linked_report_id IS NULL))" +
                 " AND (report_type=? OR (? AND reason_id='volunteer' AND report_type='other')" +
-                " OR (? AND processing_by IS NOT NULL)) ORDER BY id FOR UPDATE";
+                " OR (? AND (processing_by IS NOT NULL OR status='processed'))) ORDER BY id FOR UPDATE";
         boolean found = false;
         long cutoff = System.currentTimeMillis() - LEASE_MS;
         try (PreparedStatement stmt = prepare(conn, sql, target, cutoff, type, includeDirect, "other".equals(type));

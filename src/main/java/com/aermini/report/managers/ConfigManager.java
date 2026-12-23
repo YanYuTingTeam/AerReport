@@ -10,6 +10,10 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
+import java.io.StringReader;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -18,8 +22,18 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class ConfigManager {
+    private static final Pattern BAN_COMMAND = Pattern.compile(
+            "^\\s*\\[(?i:CONSOLE|COMMAND|CMD)]\\s+/?(?:[\\w.-]+:)?(?i:ban|tempban)\\s+"
+                    + "(?:-[A-Za-z]+\\s+)*\\{reported\\}(?=\\s|$)");
+    private static final Pattern OLD_BAN_DURATION = Pattern.compile(
+            "(?:\\s+-[A-Za-z]+)*\\s+(3650(?:[dD]|天))(?=\\s|$)");
+    private static final Pattern OLD_BUTTON_DAYS = Pattern.compile(
+            "(?:(?<!\\d)|(?<=[&§]\\d))3650(?=\\s*(?:天|[dD](?!\\w)))");
+
     private final AerReport plugin;
     private FileConfiguration config;
     private MenuConfig trackingMenu;
@@ -42,14 +56,30 @@ public class ConfigManager {
         loadSpecCommands();
     }
 
+    // Spigot 1.8 的 File 重载可能使用系统编码，导致 UTF-8 的中文菜单和公告在 Windows 上乱码。
+    private YamlConfiguration readYaml(File file) {
+        try {
+            String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(Files.readAllBytes(file.toPath()))).toString();
+            return YamlConfiguration.loadConfiguration(new StringReader(text));
+        } catch (CharacterCodingException legacy) {
+            return YamlConfiguration.loadConfiguration(file);
+        } catch (IOException e) {
+            throw new IllegalStateException("读取 " + file.getName() + " 失败", e);
+        }
+    }
+
     private void loadConfig() {
         if (configFile == null) configFile=new File(plugin.getDataFolder(), "config.yml");
         if (!configFile.exists()) plugin.saveResource("config.yml", false);
-        config=YamlConfiguration.loadConfiguration(configFile);
+        config = readYaml(configFile);
+        // 只迁移内存中的菜单，必须在加载默认布局前保留原槽位。
+        migrateBanButton(config.getConfigurationSection("menu.admin"));
+        migrateBanButton(config.getConfigurationSection("menu.admin_track"));
         trackingMenu = null;
 
-        if (plugin.getResource("config.yml") != null) {
-            Reader defConfigStream = new InputStreamReader(plugin.getResource("config.yml"), StandardCharsets.UTF_8);
+        java.io.InputStream resource = plugin.getResource("config.yml");
+        if (resource != null) {
+            Reader defConfigStream = new InputStreamReader(resource, StandardCharsets.UTF_8);
             YamlConfiguration defConfig = YamlConfiguration.loadConfiguration(defConfigStream);
             // 设置 Bukkit 默认值前读取磁盘上的布局，避免默认处罚按钮覆盖旧版自定义槽位。
             ConfigurationSection admin = config.getConfigurationSection("menu.admin");
@@ -67,13 +97,52 @@ public class ConfigManager {
         cooldown = config.getLong("config.cooldown", 3000);
     }
 
+    private static void migrateBanButton(ConfigurationSection menu) {
+        if (menu == null || !menu.isConfigurationSection("ban3650")) return;
+        if (!menu.contains("ban14")) {
+            ConfigurationSection old = menu.getConfigurationSection("ban3650");
+            ConfigurationSection button = menu.createSection("ban14");
+            old.getValues(true).forEach((key, value) -> {
+                if (!(value instanceof ConfigurationSection)) button.set(key, value);
+            });
+            button.set("name", newButtonText(old.getString("name", "&b封禁玩家14天")));
+            if (old.isList("lore")) {
+                List<String> lore = old.getStringList("lore");
+                lore.replaceAll(ConfigManager::newButtonText);
+                button.set("lore", lore);
+            } else if (old.isString("lore")) {
+                button.set("lore", newButtonText(old.getString("lore")));
+            }
+        }
+        menu.set("ban3650", null);
+    }
+
+    private static String newButtonText(String text) {
+        return OLD_BUTTON_DAYS.matcher(text).replaceAll("14");
+    }
+
+    /** 在替换玩家名之前识别指定被举报人的封禁动作。 */
+    public static boolean isBanCommand(String action) {
+        return action != null && BAN_COMMAND.matcher(action).lookingAt();
+    }
+
+    private static String migrateBanDuration(String action) {
+        Matcher command = BAN_COMMAND.matcher(action);
+        if (!command.lookingAt()) return action;
+        // 只改目标之后的时长参数，保留理由、操作编号以及其他时长。
+        Matcher duration = OLD_BAN_DURATION.matcher(action).region(command.end(), action.length());
+        if (!duration.lookingAt()) return action;
+        return action.substring(0, duration.start(1)) + "14d" + action.substring(duration.end(1));
+    }
+
     private void loadMessageConfig() {
         if (messageFile == null) messageFile=new File(plugin.getDataFolder(), "message.yml");
         if (!messageFile.exists()) plugin.saveResource("message.yml", false);
-        messageConfig = YamlConfiguration.loadConfiguration(messageFile);
+        messageConfig = readYaml(messageFile);
         
-        Reader defConfigStream = new InputStreamReader(plugin.getResource("message.yml"), StandardCharsets.UTF_8);
-        if (defConfigStream != null) {
+        java.io.InputStream resource = plugin.getResource("message.yml");
+        if (resource != null) {
+            Reader defConfigStream = new InputStreamReader(resource, StandardCharsets.UTF_8);
             YamlConfiguration defConfig = YamlConfiguration.loadConfiguration(defConfigStream);
             messageConfig.setDefaults(defConfig);
         }
@@ -91,6 +160,7 @@ public class ConfigManager {
             String item = reasonSection.getString("item", "STONE");
             int data = reasonSection.getInt("data", 0);
             List<String> punish = reasonSection.getStringList("punish");
+            punish.replaceAll(ConfigManager::migrateBanDuration);
             reasons.put(reasonId, new ReasonConfig(reasonId, type, name, item, data, punish));
         }
     }

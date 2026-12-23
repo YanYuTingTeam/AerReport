@@ -185,6 +185,11 @@ public class DatabaseManager {
             stmt.execute(createTeleportTable);
             stmt.execute(createLogsTable);
             stmt.execute(createVolunteerStateTable);
+            stmt.execute("CREATE TABLE IF NOT EXISTS " + tablePrefix + "ban_notices (" +
+                    "id CHAR(36) PRIMARY KEY, report_id INT NOT NULL UNIQUE, staff CHAR(36) NOT NULL, " +
+                    "target CHAR(36) NOT NULL, name VARCHAR(64) NOT NULL, claim_time BIGINT NOT NULL, " +
+                    "expires_at BIGINT NOT NULL, state VARCHAR(12) NOT NULL DEFAULT 'waiting', " +
+                    "INDEX idx_notice_pending (state, expires_at)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
             // 旧库仅需补自动跟服开关，已升级的服务器无需再执行该 DDL。
             try (ResultSet ignored = stmt.executeQuery("SELECT auto_follow FROM " + tablePrefix + "reports LIMIT 0")) {
                 // 列已存在
