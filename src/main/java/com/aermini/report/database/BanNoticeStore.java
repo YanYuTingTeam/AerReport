@@ -23,12 +23,22 @@ public final class BanNoticeStore {
         public final String id, target, name;
         public final long expiresAt;
         public final boolean standalone;
+        public final Integer reportId;
 
         public Notice(String id, String target, String name, long expiresAt) {
             this(id, target, name, expiresAt, false);
         }
 
         public Notice(String id, String target, String name, long expiresAt, boolean standalone) {
+            this(id, target, name, expiresAt, standalone, null);
+        }
+
+        public Notice(String id, String target, String name, long expiresAt, Integer reportId) {
+            this(id, target, name, expiresAt, reportId == null, reportId);
+        }
+
+        private Notice(String id, String target, String name, long expiresAt, boolean standalone, Integer reportId) {
+            this.reportId = reportId;
             this.standalone = standalone;
             this.id = id;
             this.target = target;
@@ -74,12 +84,16 @@ public final class BanNoticeStore {
 
     public List<Notice> pending() throws SQLException {
         List<Notice> notices = new ArrayList<>();
-        String sql = "SELECT id,target,name,expires_at,report_id IS NULL FROM " + table +
+        String sql = "SELECT id,target,name,expires_at,report_id FROM " + table +
                 " WHERE state='waiting' AND expires_at>?";
         try (Connection conn = db.getConnection(); PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setLong(1, System.currentTimeMillis());
             try (ResultSet rs = stmt.executeQuery()) {
-                while (rs.next()) notices.add(new Notice(rs.getString(1), rs.getString(2), rs.getString(3), rs.getLong(4), rs.getBoolean(5)));
+                while (rs.next()) {
+                    int id = rs.getInt(5);
+                    Integer reportId = rs.wasNull() ? null : Integer.valueOf(id);
+                    notices.add(new Notice(rs.getString(1), rs.getString(2), rs.getString(3), rs.getLong(4), reportId));
+                }
             }
         }
         return notices;

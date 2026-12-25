@@ -23,6 +23,9 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.SkullMeta;
 
 import com.aermini.report.AerReport;
+import com.aermini.report.events.PatrolTeleportEvent;
+import com.aermini.report.events.ReportPunishEvent;
+import com.aermini.report.events.ReportSubmitEvent;
 import com.aermini.report.gui.GUIManager;
 import com.aermini.report.managers.BungeeManager;
 import com.aermini.report.managers.ConfigManager;
@@ -214,6 +217,8 @@ public class GUIListener implements Listener {
             reportManager.incrementReportedCount(target.getUuid(), target.getName());
             placeholders.put("reportID", String.valueOf(reportId));
             Bukkit.getScheduler().runTask(plugin, () -> {
+                plugin.getServer().getPluginManager().callEvent(new ReportSubmitEvent(reportId, submission,
+                        reason.getType(), reason.getId(), reason.getName()));
                 if (player.isOnline()) player.sendMessage(configManager.getMessage("report", placeholders));
                 notifyStaff(target.getName(), reason.getName(), target.getServer(), reportId);
             });
@@ -495,6 +500,10 @@ public class GUIListener implements Listener {
         if (target == null || !target.isOnline()) return false;
         plugin.getTeleportManager().saveAndSetSpectatorMode(player);
         boolean sent = player.teleport(target.getLocation());
+        if (sent) {
+            plugin.getServer().getPluginManager().callEvent(
+                    new PatrolTeleportEvent(player, targetId, PatrolTeleportEvent.Cause.CURRENT));
+        }
         player.sendMessage(configManager.getMessage(sent ? "teleport.to-player-current" : "teleport.fail", placeholders));
         return true;
     }
@@ -628,8 +637,25 @@ public class GUIListener implements Listener {
         boolean ban = reason == null || reason.getPunish().stream()
                 .anyMatch(action -> ConfigManager.isBanCommand(action)
                         && (canRunPlayerCommand || isConsole(action)));
+        String reasonName = reason != null ? reason.getName()
+                : "ban365".equals(reasonId) ? "封禁365天" : "封禁14天";
+        ReportPunishEvent event = new ReportPunishEvent(player, record, reasonId, reasonName, ban);
+        plugin.getServer().getPluginManager().callEvent(event);
+        if (event.isCancelled()) {
+            if (event.isDirect() && !record.isProcessing() && "volunteer".equals(record.getReasonId())) {
+                reportManager.releaseProcessClaim(record.getId(), player.getUniqueId().toString(), true);
+            } else {
+                rollback(player, record);
+            }
+            if (player.isOnline()) player.sendMessage(configManager.getMessage("gui.cancel-process"));
+            return;
+        }
+        if (!guiManager.canManage(player, record)) {
+            rollback(player, record);
+            return;
+        }
         if (!ban) {
-            dispatchClaim(player, record, reasonId, reason);
+            dispatchClaim(player, record, reasonId, reasonName, reason);
             return;
         }
         plugin.getBanBroadcastManager().beforeBan(player, record, sent -> {
@@ -638,15 +664,14 @@ public class GUIListener implements Listener {
                 if (player.isOnline()) player.sendMessage(configManager.getMessage("gui.ban-broadcast-failed"));
                 return;
             }
-            dispatchClaim(player, record, reasonId, reason);
+            dispatchClaim(player, record, reasonId, reasonName, reason);
         });
     }
 
-    private void dispatchClaim(Player player, ReportRecord record, String reasonId, ReasonConfig reason) {
+    private void dispatchClaim(Player player, ReportRecord record, String reasonId, String reasonName,
+                               ReasonConfig reason) {
         String staffUuid = player.getUniqueId().toString();
         String staffName = player.getName();
-        String reasonName = reason != null ? reason.getName()
-                : "ban365".equals(reasonId) ? "封禁365天" : "封禁14天";
         boolean executed = false;
         try {
             if (reason == null) {

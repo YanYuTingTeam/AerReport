@@ -2,6 +2,7 @@ package com.aermini.report.managers;
 
 import com.aermini.report.AerReport;
 import com.aermini.report.database.DatabaseManager;
+import com.aermini.report.events.PatrolTeleportEvent;
 import com.aermini.report.models.TeleportRequest;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
@@ -101,10 +102,17 @@ public class TeleportManager {
                         || !staff.hasPermission("aerreport.staff.main") || !plugin.isPatrolling(staffId)) return;
                 String server = plugin.getServerName();
                 if (!"unknown".equalsIgnoreCase(server) && !request.getTargetServer().equalsIgnoreCase(server)) return;
+                UUID targetId;
+                try {
+                    targetId = UUID.fromString(request.getTargetUuid());
+                } catch (IllegalArgumentException invalid) {
+                    staff.sendMessage(plugin.getConfigManager().getMessage("teleport.fail"));
+                    return;
+                }
                 if ("current".equals(request.getTeleportType())) {
-                    teleportToPlayer(staff, request);
+                    teleportToPlayer(staff, targetId);
                 } else if ("report_time".equals(request.getTeleportType())) {
-                    teleportToReportLocation(staff, request);
+                    teleportToReportLocation(staff, targetId, request);
                 }
             });
         });
@@ -135,8 +143,8 @@ public class TeleportManager {
         }
     }
 
-    private void teleportToPlayer(Player staff, TeleportRequest request) {
-        Player target = Bukkit.getPlayer(UUID.fromString(request.getTargetUuid()));
+    private void teleportToPlayer(Player staff, UUID targetId) {
+        Player target = Bukkit.getPlayer(targetId);
         if (target == null || !target.isOnline()) {
             staff.sendMessage(plugin.getConfigManager().getMessage("teleport.fail"));
             return;
@@ -151,10 +159,15 @@ public class TeleportManager {
         } finally {
             staff.removeMetadata(DIRECT_TELEPORT, plugin);
         }
+        // 监听器发起的新传送不能继承这一次的跨服标记。
+        if (teleported) {
+            plugin.getServer().getPluginManager().callEvent(
+                    new PatrolTeleportEvent(staff, targetId, PatrolTeleportEvent.Cause.CURRENT));
+        }
         staff.sendMessage(plugin.getConfigManager().getMessage(teleported ? "teleport.success-current" : "teleport.fail"));
     }
 
-    private void teleportToReportLocation(Player staff, TeleportRequest request) {
+    private void teleportToReportLocation(Player staff, UUID targetId, TeleportRequest request) {
         saveAndSetSpectatorMode(staff);
         executeTeleportCommands(staff, request.getTargetName());
         if (request.getTargetX() == 0 && request.getTargetY() == 0 && request.getTargetZ() == 0) {
@@ -169,8 +182,13 @@ public class TeleportManager {
             return;
         }
         Location loc = new Location(world, request.getTargetX(), request.getTargetY(), request.getTargetZ());
+        boolean teleported = staff.teleport(loc);
+        if (teleported) {
+            plugin.getServer().getPluginManager().callEvent(
+                    new PatrolTeleportEvent(staff, targetId, PatrolTeleportEvent.Cause.REPORT_TIME));
+        }
         staff.sendMessage(plugin.getConfigManager().getMessage(
-                staff.teleport(loc) ? "teleport.success-report-time" : "teleport.fail"));
+                teleported ? "teleport.success-report-time" : "teleport.fail"));
     }
 
     private void executeTeleportCommands(Player player, String targetPlayer) {

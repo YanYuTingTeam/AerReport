@@ -49,7 +49,7 @@ public class ReportVisibilityTest {
         command = new ReportCommand(plugin);
         when(viewer.canSee(any(Player.class))).thenReturn(true);
         bukkit = mockStatic(Bukkit.class);
-        bukkit.when(Bukkit::getOnlinePlayers).thenReturn(Arrays.asList(staff, visible, viewer));
+        bukkit.when(Bukkit::getOnlinePlayers).thenAnswer(invocation -> Arrays.asList(staff, visible, viewer));
         bukkit.when(() -> Bukkit.getPlayerExact("Patrol")).thenReturn(staff);
     }
 

@@ -12,6 +12,7 @@ import java.util.function.Consumer;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
 
 import com.aermini.report.AerReport;
 import com.aermini.report.database.DatabaseManager;
@@ -24,9 +25,10 @@ import com.aermini.report.models.ReportTarget;
 import com.aermini.report.utils.RedisKeys;
 import redis.clients.jedis.params.SetParams;
 
+import static com.aermini.report.database.ReportTrackingStore.DIRECT_CLOSED;
+import static com.aermini.report.database.ReportTrackingStore.DIRECT_CLOSED_NAME;
+
 public class ReportManager {
-    private static final String DIRECT_CLOSED = "vtn_closed";
-    private static final String DIRECT_CLOSED_NAME = "关闭面板，未执行处罚";
     private static final String REPORT_COLUMNS =
             "(server, reporter, reporter_name, reported, reported_name, reason_id, reason_name, " +
             "report_type, report_time, server_x, server_y, server_z, server_world, " +
@@ -480,7 +482,20 @@ public class ReportManager {
     }
 
     public ReportTrackingStore getTrackingStore() {
-        return new ReportTrackingStore(db);
+        return new ReportTrackingStore(db, this::publishEvents);
+    }
+
+    private void publishEvents(List<Event> events) {
+        if (!plugin.isEnabled()) return;
+        try {
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (!plugin.isEnabled()) return;
+                for (Event event : events) plugin.getServer().getPluginManager().callEvent(event);
+            });
+        } catch (RuntimeException e) {
+            // 插件关闭期间调度可能被拒绝，此时事务已提交，不能将其当成数据库失败重试。
+            plugin.getLogger().warning("举报事件调度失败 -> " + e.getMessage());
+        }
     }
 
     public ReportRecord getPendingReportByReported(String reportedUuid) {
@@ -518,27 +533,14 @@ public class ReportManager {
 
     public void finishProcess(int reportId, String staffUuid, String staffName, String reasonId,
                               String reasonName, Consumer<Boolean> callback) {
-        String sql = "UPDATE " + db.getTablePrefix() + "reports SET processed_reason_id = ?, " +
-                "processed_reason_name = ?, ban_id = ?, processing_by = NULL, processing_time = NULL, processing_since = NULL, " +
-                "auto_follow = FALSE WHERE id = ? AND status = 'processed' AND processed_by = ?";
         db.asyncRun(() -> {
             boolean ok = false;
             try {
                 ReportRecord record = getReport(reportId);
-                long processTime = record != null && record.getProcessedTime() > 0
-                        ? record.getProcessedTime() : System.currentTimeMillis();
-                String banId = record != null ? getLatestBanId(record.getReportedUuid(), processTime) : null; // 取封禁编号
-                if (db.update(sql, reasonId, reasonName, banId, reportId, staffUuid) != 1) {
-                    callbackToMain(callback, false);
-                    return;
+                if (record != null && record.isProcessed() && staffUuid.equals(record.getProcessedBy())) {
+                    String banId = getLatestBanId(record.getReportedUuid(), record.getProcessedTime());
+                    ok = getTrackingStore().finishProcess(record, staffUuid, staffName, reasonId, reasonName, banId);
                 }
-                if (record != null) {
-                    linkOtherReports(record.getReportedUuid(), record.getReportType(), reportId,
-                            staffUuid, staffName, processTime, reasonId, reasonName, banId);
-                    logAction(reportId, staffUuid, staffName, "process", record.getReporterUuid(),
-                            record.getReportedUuid(), reasonId, null);
-                }
-                ok = true;
             } catch (SQLException e) {
                 plugin.getLogger().warning("完成举报处理失败 -> " + e.getMessage());
             }
@@ -547,11 +549,15 @@ public class ReportManager {
     }
 
     public void releaseProcessClaim(int reportId, String staffUuid) {
+        releaseProcessClaim(reportId, staffUuid, false);
+    }
+
+    public void releaseProcessClaim(int reportId, String staffUuid, boolean cancelDirect) {
         db.asyncRun(() -> {
             ReportRecord record = getReport(reportId);
             if (record == null) return;
             try {
-                getTrackingStore().rollback(record, staffUuid);
+                getTrackingStore().rollback(record, staffUuid, cancelDirect);
             } catch (SQLException e) {
                 plugin.getLogger().warning("回滚举报处理状态失败 -> " + e.getMessage());
             }
@@ -637,23 +643,12 @@ public class ReportManager {
         claimGroup(reportId, reportedUuid, reportType, "fake", staffUuid, staffName, callback);
     }
 
+    /** 判假、关联同组和日志已在 claimForFake 中一次提交。保留旧接口用于确认结果。 */
     public void finishFake(int reportId, String staffUuid, String staffName, Consumer<Boolean> callback) {
         db.asyncRun(() -> {
-            boolean ok = false;
-            try {
-                ReportRecord record = getReport(reportId);
-                if (record != null) {
-                    long processTime = record.getProcessedTime() > 0
-                            ? record.getProcessedTime() : System.currentTimeMillis();
-                    logAction(reportId, staffUuid, staffName, "fake", record.getReporterUuid(),
-                            record.getReportedUuid(), "虚假举报", null);
-                    linkGroupReports(record.getReportedUuid(), record.getReportType(), reportId, processTime);
-                    ok = true;
-                }
-            } catch (Exception e) {
-                plugin.getLogger().warning("完成虚假举报判定失败 -> " + e.getMessage());
-            }
-            callbackToMain(callback, ok);
+            ReportRecord record = getReport(reportId);
+            callbackToMain(callback, record != null && record.isFake() && staffUuid.equals(record.getProcessedBy())
+                    && record.getLinkedReportId() == null);
         });
     }
 
@@ -663,31 +658,6 @@ public class ReportManager {
                 finishFake(reportId, staffUuid, staffName, result -> {});
             }
         });
-    }
-
-    private void linkGroupReports(String reportedUuid, String reportType, int reportId, long processTime) {
-        String sql = "UPDATE " + db.getTablePrefix() + "reports SET linked_report_id = ? " +
-                "WHERE reported = ? AND report_type = ? AND id != ? AND processed_time = ?" + excludeDirectClose("");
-        try {
-            db.update(sql, reportId, reportedUuid, reportType, reportId, processTime);
-        } catch (SQLException e) {
-            plugin.getLogger().severe("关联其他举报失败 -> " + e.getMessage());
-        }
-    }
-
-    // 同组附属记录也要清理追踪信息。
-    private void linkOtherReports(String reportedUuid, String reportType, int reportId,
-                                  String staffUuid, String staffName, long processTime,
-                                  String reasonId, String reasonName, String banId) {
-        String sql = "UPDATE " + db.getTablePrefix() + "reports SET linked_report_id = ?, " +
-                "processing_by = NULL, processing_time = NULL, processing_since = NULL, auto_follow = FALSE " +
-                "WHERE reported = ? AND (report_type = ? OR (reason_id = 'volunteer' AND report_type = 'other')) " +
-                "AND id != ? AND status = 'processed' AND processed_by = ? AND processed_time = ?" + excludeDirectClose("");
-        try {
-            db.update(sql, reportId, reportedUuid, reportType, reportId, staffUuid, processTime);
-        } catch (SQLException e) {
-            plugin.getLogger().severe("关联其他举报失败 -> " + e.getMessage());
-        }
     }
 
     public void asyncFullResetAllData(Player player) {
@@ -791,12 +761,8 @@ public class ReportManager {
     }
 
     public int resetAllReports() {
-        String sql = "UPDATE " + db.getTablePrefix() + "reports SET status = 'pending', " +
-                "processing_by = NULL, processing_time = NULL, processing_since = NULL, auto_follow = FALSE, processed_by = NULL, processed_by_name = NULL, " +
-                "processed_time = NULL, processed_reason_id = NULL, processed_reason_name = NULL, " +
-                "ban_id = NULL, linked_report_id = NULL WHERE ban_id IS NULL" + excludeDirectClose("");
         try {
-            return db.update(sql);
+            return getTrackingStore().reset(false);
         } catch (SQLException e) {
             plugin.getLogger().severe("重置所有举报失败 -> " + e.getMessage());
             return 0;
@@ -824,8 +790,7 @@ public class ReportManager {
     public int fullResetAllData() {
         int totalCount = 0;
         try {
-            String reportsSql = "DELETE FROM " + db.getTablePrefix() + "reports";
-            int reportsCount = db.update(reportsSql);
+            int reportsCount = getTrackingStore().reset(true);
             totalCount += reportsCount;
             plugin.getLogger().info("已清空 " + reportsCount + " 条举报记录");
 

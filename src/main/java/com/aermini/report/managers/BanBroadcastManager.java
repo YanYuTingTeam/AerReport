@@ -4,6 +4,8 @@ import com.aermini.report.AerReport;
 import com.aermini.report.database.BanNoticeStore;
 import com.aermini.report.database.BanNoticeStore.Notice;
 import com.aermini.report.database.DatabaseManager;
+import com.aermini.report.events.BanBroadcastEvent;
+import com.aermini.report.events.BanBroadcastEvent.Source;
 import com.aermini.report.models.ReportRecord;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -41,7 +43,7 @@ public final class BanBroadcastManager {
         }
         Player local = Bukkit.getPlayerExact(name);
         if (local != null && local.isOnline()) {
-            done.accept(announce(local, name) ? "sent" : "failed");
+            done.accept(announce(local, name, Source.NOTIFY, null) ? "sent" : "failed");
             return;
         }
         if (!db.isAvailable()) {
@@ -81,7 +83,7 @@ public final class BanBroadcastManager {
         UUID id = UUID.fromString(record.getReportedUuid());
         Player target = Bukkit.getPlayer(id);
         if (target != null && target.isOnline()) {
-            done.accept(announce(target, record.getReportedName()));
+            done.accept(announce(target, record.getReportedName(), Source.PUNISHMENT, record.getId()));
             return;
         }
         if (!plugin.getConfigManager().isBanBroadcastEnabled()) {
@@ -114,12 +116,16 @@ public final class BanBroadcastManager {
         });
     }
 
-    private boolean announce(Player player, String expectedName) {
+    private boolean announce(Player player, String expectedName, Source source, Integer reportId) {
         if (!expectedName.equalsIgnoreCase(player.getName())) return false;
         // 目标服即使关闭播报，也要在核验身份后给发起服成功回执。
         if (!plugin.getConfigManager().isBanBroadcastEnabled()) return true;
         String template = plugin.getConfigManager().getMessage("broadcast.ban");
-        return audience.broadcast(player, template.replace("%player%", player.getName()));
+        if (template == null || template.isEmpty()) return false;
+        BanBroadcastEvent event = new BanBroadcastEvent(player, source, reportId,
+                template.replace("%player%", player.getName()));
+        plugin.getServer().getPluginManager().callEvent(event);
+        return audience.broadcast(player, event.getMessage());
     }
 
     private void awaitReceipt(String token, long deadline, BooleanSupplier allowed, Consumer<String> done) {
@@ -177,8 +183,10 @@ public final class BanBroadcastManager {
                     if (System.currentTimeMillis() >= notice.expiresAt) return;
                     Player target = Bukkit.getPlayer(id);
                     boolean moved = target == null || !target.isOnline();
-                    boolean disabled = !moved && notice.standalone && !plugin.getConfigManager().isBanBroadcastEnabled();
-                    boolean sent = !moved && !disabled && announce(target, notice.name);
+                    boolean disabled = !moved && notice.standalone && notice.name.equalsIgnoreCase(target.getName())
+                            && !plugin.getConfigManager().isBanBroadcastEnabled();
+                    boolean sent = !moved && !disabled && announce(target, notice.name,
+                            notice.standalone ? Source.NOTIFY : Source.PUNISHMENT, notice.reportId);
                     db.asyncRun(() -> {
                         try {
                             if (moved) store.retry(notice.id);
